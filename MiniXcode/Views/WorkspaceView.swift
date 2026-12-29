@@ -1068,6 +1068,8 @@ struct WorkspaceView: View {
             cycleTab(by: -1)
         case .openProjects:
             showProjects = true
+        case .newFileFromTemplate:
+            showFileTemplates = true
         case .exportProjectZip:
             projectsZipAction = .exportCurrentProject
             showProjects = true
