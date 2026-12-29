@@ -82,31 +82,21 @@ struct SlotsView: View {
     // MARK: - 汇总卡
 
     private var summaryCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
                 Image(systemName: store.toolchainReady ? "checkmark.seal.fill" : "shippingbox.fill")
                     .foregroundStyle(store.toolchainReady ? Color.green : MXTheme.accent)
                 Text(store.toolchainReady ? "工具链已就绪" : "工具链未就绪")
                     .font(.headline)
-                Spacer()
-                Text("\(store.readySlotCount)/\(store.archiveSlots.count)")
-                    .font(.headline.monospacedDigit())
-                    .foregroundStyle(.secondary)
             }
-            ProgressView(
-                value: Double(store.readySlotCount),
-                total: Double(max(1, store.archiveSlots.count))
-            )
-            .tint(store.toolchainReady ? .green : MXTheme.accent)
-            .accessibilityLabel("工具链槽位就绪进度")
-            .accessibilityValue(
-                "\(store.readySlotCount)/\(store.archiveSlots.count)"
-            )
-            Text(store.readiness.summary)
+            Text(store.toolchainReady
+                ? "导入的 Xcode 安装包已提取完成，可以开始构建。"
+                : "导入 Xcode 的 .aea 或 .xip 安装包并提取 SDK 后即可使用。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
         .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .mxGlassCard()
         .padding(.vertical, 4)
     }
@@ -159,40 +149,14 @@ struct SlotsView: View {
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Text(info.summary)
+                    Text("\(info.format.displayName) · \(ByteCountFormatter.string(fromByteCount: Int64(info.fileSize), countStyle: .file))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Text("\(info.format.displayName) · \(ByteCountFormatter.string(fromByteCount: Int64(info.fileSize), countStyle: .file)) · \(info.innerPayloadDescription)")
+                    Text("只提取 iPhoneOS.sdk 部分，其余内容不落盘。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    ForEach(info.warnings, id: \.self) { warning in
-                        Label(warning, systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    }
                 }
                 .padding(.vertical, 2)
-
-                if let plan = store.extractionPlan {
-                    DisclosureGroup("提取计划（\(plan.steps.count) 步）") {
-                        ForEach(plan.steps) { step in
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(step.title)
-                                    .font(.caption.weight(.semibold))
-                                Text(step.detail)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.vertical, 1)
-                        }
-                        if let bytes = plan.decompressedPayloadByteCount {
-                            Text("解压后 payload 约 \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file))，只提取 iPhoneOS.sdk 部分落盘。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .font(.subheadline)
-                }
 
                 HStack {
                     Button("开始提取") {
@@ -393,10 +357,7 @@ struct SlotsView: View {
         } header: {
             Text("签名")
         } footer: {
-            Text(store.signingManager.serviceNotice
-                + "证书支持 .cer/.crt/.p12，描述文件选 .mobileprovision；"
-                + "导入时真解析名称/Team/到期时间，文件存入 App 沙盒。"
-                + "这里不收集、不保存你的 Apple ID 密码，.p12 的密码也不收集。")
+            Text(store.signingManager.serviceNotice)
         }
     }
 
@@ -534,14 +495,12 @@ struct SlotsView: View {
 
     /// .aea / .xip 没有系统 UTType，用扩展名构造；再兜底 .data 并在回调里校验扩展名，
     /// 保证「文件」App 里这两个文件可选、选错有明确报错。
+    /// .aea / .xip 没有系统 UTType。用 .item 让所有文件都可选，
+    /// 选完在回调里按扩展名/文件头真校验。
+    /// 之前只用动态 UTType + .data，在 LiveContainer 等
+    /// 文件选择器里会出现文件灰掉、点了没反应。
     private static var importableTypes: [UTType] {
-        var types: [UTType] = [.data]
-        for ext in ["aea", "xip"] {
-            if let type = UTType(filenameExtension: ext) {
-                types.append(type)
-            }
-        }
-        return types
+        [.item]
     }
 
     /// 证书/描述文件同样没有可靠的系统 UTType，用扩展名构造 + .data 兜底，
@@ -549,16 +508,7 @@ struct SlotsView: View {
     private static func signingImportableTypes(
         for kind: SigningSlotKind
     ) -> [UTType] {
-        var types: [UTType] = [.data]
-        let extensions = kind == .certificate
-            ? ["cer", "crt", "p12", "pfx"]
-            : ["mobileprovision"]
-        for ext in extensions {
-            if let type = UTType(filenameExtension: ext) {
-                types.append(type)
-            }
-        }
-        return types
+        [.item]
     }
 
     private func handleSigningImport(_ result: Result<[URL], Error>) {

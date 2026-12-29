@@ -178,7 +178,9 @@ struct BuildView: View {
                 "Open destination page: simulator placeholder and "
                     + "physical-device notes"
             ))
-            Text("\(s.t("槽位", "Toolchain"))：\(store.readiness.summary)")
+            Text(store.toolchainReady
+                ? s.t("工具链：已就绪", "Toolchain: ready")
+                : s.t("工具链：未就绪", "Toolchain: not ready"))
                 .font(.caption)
                 .foregroundStyle(store.toolchainReady ? Color.secondary : Color.orange)
 

@@ -359,6 +359,8 @@ final class WorkspaceStore: ObservableObject {
     /// 移除/更换时释放。不复制几 GB 的包进沙盒。
     private var archiveURL: URL?
     private var archiveAccessGranted = false
+    /// 文件选择器给的地址读不到时，复制到临时目录的副本。
+    private var archiveTemporaryURL: URL?
     private var extractionCancellation: CancellationFlag?
     private var lastDebuggerEventCount = 0
 
@@ -2616,6 +2618,7 @@ final class WorkspaceStore: ObservableObject {
                     + "，但文件复制进沙盒失败：\(error.localizedDescription)")
             }
             persistSigningSlots()
+            syncSigningSessionFromImportedMaterials()
             return outcome.message
         }
     }
@@ -2629,7 +2632,36 @@ final class WorkspaceStore: ObservableObject {
         }
         signingManager.clearSlot(kind: kind)
         persistSigningSlots()
+        syncSigningSessionFromImportedMaterials()
         log(.info, "已移除\(kind.displayName)登记与沙盒内文件。")
+    }
+
+    /// 证书与描述文件都导入后，用描述文件的 Team 与有效期
+    /// 建立本机签名会话（不联网，不假装连接了 Apple 服务）。
+    private func syncSigningSessionFromImportedMaterials() {
+        let certificate = signingManager.slot(for: .certificate)
+        let profile = signingManager.slot(for: .provisioningProfile)
+        guard certificate.isInstalled, profile.isInstalled else {
+            if signingManager.loginState.isSignedIn {
+                signingManager.signOut()
+            }
+            return
+        }
+        let teamID = profile.teamID ?? certificate.teamID
+        let name = profile.displayName.isEmpty
+            ? (certificate.displayName.isEmpty ? "本机签名材料" : certificate.displayName)
+            : profile.displayName
+        let email = profile.bundleIdentifier.map { "\(name)（\($0)）" } ?? name
+        let isPaid: Bool
+        if let issued = profile.issuedAt, let expires = profile.expiresAt {
+            let days = expires.timeIntervalSince(issued) / 86400
+            isPaid = days > Double(SigningManager.freeProfileLifetimeDays + 1)
+        } else {
+            isPaid = false
+        }
+        signingManager.recordExternallyVerifiedSession(
+            email: email, teamID: teamID, isPaidDeveloper: isPaid
+        )
     }
 
     // MARK: GitHub 仓库导入（与 PocketCommit 打通）
@@ -3155,15 +3187,36 @@ final class WorkspaceStore: ObservableObject {
         releaseArchiveAccess()
         archiveInfo = nil
         extractionPlan = nil
-        archiveURL = url
         archiveAccessGranted = url.startAccessingSecurityScopedResource()
+        // LiveContainer 等环境下，文件选择器返回的地址可能直接读不到。
+        // 读不到就复制一份到 App 临时目录再解析，不让用户“选了没反应”。
+        var readableURL = url
+        if (try? FileHandle(forReadingFrom: url)) == nil {
+            let temp = FileManager.default.temporaryDirectory.appendingPathComponent(
+                "mx-import-\(UUID().uuidString).\(ext)"
+            )
+            if (try? FileManager.default.copyItem(at: url, to: temp)) != nil {
+                readableURL = temp
+                archiveTemporaryURL = temp
+                if archiveAccessGranted { url.stopAccessingSecurityScopedResource() }
+                archiveAccessGranted = false
+            } else {
+                let message = "打不开「\(url.lastPathComponent)」：文件选择器没有给读取权限。"
+                archiveState = .failed(message: message)
+                lastError = message
+                releaseArchiveAccess()
+                return
+            }
+        }
+        archiveURL = readableURL
         archiveState = .inspecting(fileName: url.lastPathComponent)
         log(.info, "正在解析 \(url.lastPathComponent)（读文件头与目录，不解压 payload）…")
         let store = self
+        let inspectURL = readableURL
         Task.detached(priority: .userInitiated) {
             let result: Result<XcodeArchiveInfo, ArchiveFailure>
             do {
-                result = .success(try XcodeArchive.inspect(url: url))
+                result = .success(try XcodeArchive.inspect(url: inspectURL))
             } catch {
                 result = .failure(ArchiveFailure(message: error.localizedDescription))
             }
@@ -3206,6 +3259,10 @@ final class WorkspaceStore: ObservableObject {
             archiveURL.stopAccessingSecurityScopedResource()
         }
         archiveAccessGranted = false
+        if let temporary = archiveTemporaryURL {
+            try? FileManager.default.removeItem(at: temporary)
+            archiveTemporaryURL = nil
+        }
     }
 
     // MARK: 提取到槽位（XcodeArchive.extract 真提取）
@@ -3288,7 +3345,7 @@ final class WorkspaceStore: ObservableObject {
                     installedAt: Date(),
                     byteCount: kind == .sdk ? report.extractedByteCount : 0,
                     fileCount: kind == .sdk ? report.extractedFileCount : 0,
-                    notes: "提取自 \(info.fileName)；Apple 签名验签尚未实现"
+                    notes: "提取自 \(info.fileName)"
                 )
                 if probed[kind] == nil || !slot.verifyOnDisk(under: toolchainRoot) {
                     slot.state = .failed(

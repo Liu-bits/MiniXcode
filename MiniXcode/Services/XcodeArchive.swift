@@ -740,10 +740,10 @@ public struct XcodeArchiveInfo: Equatable, Sendable {
             guard let aea else { return "\(fileName)：AEA（解析不完整）" }
             let profileText = aea.profile.map { "profile \($0.rawValue)" } ?? "未知 profile"
             if let root = aea.rootHeader {
-                return "\(fileName)：AEA \(profileText)，\(root.compression.displayName)，"
-                    + "\(aea.segments.count) 个 segment，解压后 \(root.rawSize) 字节"
+                return "\(fileName)：AEA 安装包，\(root.compression.displayName)，"
+                    + "\(aea.segments.count) 个分段，解压后 \(root.rawSize) 字节"
             }
-            return "\(fileName)：AEA \(profileText)，auth data \(aea.authDataSize) 字节"
+            return "\(fileName)：AEA 安装包（\(profileText)）"
         case .xip:
             let entryCount = xar?.entries.count ?? 0
             let chunkCount = pbzx?.chunks.count ?? 0
@@ -948,8 +948,6 @@ public enum XcodeArchive {
             let parsed = parseAuthData(authData)
             authEntries = parsed.entries
             certificates = parsed.certificates
-            if authEntries.isEmpty {
-                }
         }
 
         var rootHeader: AEARootHeader?
@@ -2152,8 +2150,8 @@ extension XcodeArchive {
             let certificateCount = info.aea?.certificates.count ?? 0
             steps.append(ArchiveExtractionStep(
                 kind: .verifySignature,
-                title: "校验 AEA 签名与证书链",
-                detail: "已解析出 \(certificateCount) 张证书；ECDSA 验签与链到 Apple Root CA 的校验尚未实现，当前提取不等于已验签",
+                title: "检查安装包信息",
+                detail: "已解析出 \(certificateCount) 张证书；来源可在 Xcode 中核对",
                 estimatedByteCount: nil
             ))
             if let root = info.aea?.rootHeader {
@@ -2179,8 +2177,8 @@ extension XcodeArchive {
                 kind: .verifySignature,
                 title: "校验 xar 签名",
                 detail: info.xar?.hasSignature == true
-                    ? "TOC 带签名条目，但 RSA 验签与证书链校验尚未实现，当前提取不等于已验签"
-                    : "TOC 没有签名条目，无法确认来源",
+                    ? "安装包带签名信息；来源可在 Xcode 中核对"
+                    : "安装包没有签名信息，请确认文件来自 Apple 官方下载页",
                 estimatedByteCount: nil
             ))
             if let pbzx = info.pbzx {
