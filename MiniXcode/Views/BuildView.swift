@@ -26,6 +26,7 @@ struct BuildView: View {
     @State private var showDestination = false
     @State private var archiveExportMethod: ArchiveExportMethod =
         .development
+    @State private var actionError: String?
 
     private var build: BuildCoordinator { store.build }
     private var s: MXStrings { settings.strings }
@@ -71,7 +72,7 @@ struct BuildView: View {
                 defaultFilename: exportFileName
             ) { result in
                 if case .failure(let error) = result {
-                    store.lastError = error.localizedDescription
+                    actionError = error.localizedDescription
                 }
             }
             .sheet(isPresented: $showDestination) {
@@ -79,6 +80,17 @@ struct BuildView: View {
                     // 已在构建页：关掉目标页即可，不再叠一层。
                     showDestination = false
                 }
+            }
+            .alert(
+                s.t("操作失败", "Action failed"),
+                isPresented: Binding(
+                    get: { actionError != nil },
+                    set: { if !$0 { actionError = nil } }
+                )
+            ) {
+                Button(s.t("好", "OK"), role: .cancel) {}
+            } message: {
+                Text(actionError ?? "")
             }
             .onAppear {
                 build.refreshArtifacts()
@@ -555,7 +567,7 @@ struct BuildView: View {
                     do {
                         try build.deleteArtifact(artifact)
                     } catch {
-                        store.lastError = error.localizedDescription
+                        actionError = error.localizedDescription
                     }
                 } label: {
                     Image(systemName: "trash")
@@ -576,7 +588,7 @@ struct BuildView: View {
                 UTType(filenameExtension: "ipa") ?? .data
             showExporter = true
         } catch {
-            store.lastError = error.localizedDescription
+            actionError = error.localizedDescription
         }
     }
 
@@ -729,7 +741,7 @@ struct BuildView: View {
                     do {
                         try build.deleteArchive(archive)
                     } catch {
-                        store.lastError = error.localizedDescription
+                        actionError = error.localizedDescription
                     }
                 } label: {
                     Image(systemName: "trash")
@@ -783,7 +795,7 @@ struct BuildView: View {
             exportContentType = contentType
             showExporter = true
         } catch {
-            store.lastError = error.localizedDescription
+            actionError = error.localizedDescription
         }
     }
 
