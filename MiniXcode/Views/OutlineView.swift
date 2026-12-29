@@ -72,8 +72,9 @@ struct OutlineView: View {
             .task(id: "\(scope.rawValue)|\(filePath)|\(content.count)|\(content.hashValue)|\(projectFiles.count)") {
                 isBuilding = true
                 let snapshotFiles = projectFiles
+                let currentScope = scope
                 let built = await Task.detached(priority: .userInitiated) {
-                    switch scope {
+                    switch currentScope {
                     case .currentFile:
                         return FileOutline.build(
                             path: filePath, content: content
@@ -346,6 +347,7 @@ struct OutlineView: View {
     private func iconName(for entry: OutlineEntry) -> String {
         switch entry {
         case .mark: return "bookmark"
+        case .file: return "doc.text"
         case .symbol(let symbol): return symbol.kind.systemImage
         }
     }
@@ -362,6 +364,8 @@ struct OutlineView: View {
 
     private func accessibilityText(for entry: OutlineEntry) -> String {
         switch entry {
+        case .file(let path):
+            return "文件 \((path as NSString).lastPathComponent)"
         case .mark(let title, let line, _):
             return "分组 \(title)，第 \(line) 行"
         case .symbol(let symbol):
