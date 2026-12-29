@@ -449,7 +449,9 @@ struct WorkspaceView: View {
             store.importSigningMaterial(url: url)
             showSlots = true
         default:
-            store.log(.warning, "不支持打开 .\(ext.isEmpty ? "未知" : ext) 文件。")
+            let message = "不支持打开 .\(ext.isEmpty ? "未知" : ext) 文件。"
+            store.lastError = message
+            store.log(.warning, message)
         }
     }
 
