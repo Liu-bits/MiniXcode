@@ -407,7 +407,23 @@ public struct XCConfigDocument: Equatable, Sendable {
     private static func parseAssignment(
         raw: String, trimmed: String, lineNumber: Int
     ) -> XCConfigAssignment? {
-        guard let equals = trimmed.firstIndex(of: "=") else {
+        // 找到把「键/条件」和「值」分开的那个 '='：它必须在所有
+        // '[...]' 条件括号之外，条件值里也可能含 '='（如 config=Release），
+        // 不能用 firstIndex(of: "=") 直接取第一个。
+        var bracketDepth = 0
+        var equalsIndex: String.Index? = nil
+        for index in trimmed.indices {
+            let ch = trimmed[index]
+            if ch == "[" {
+                bracketDepth += 1
+            } else if ch == "]" {
+                if bracketDepth > 0 { bracketDepth -= 1 }
+            } else if ch == "=" && bracketDepth == 0 {
+                equalsIndex = index
+                break
+            }
+        }
+        guard let equals = equalsIndex else {
             return nil
         }
         let lhs = trimmed[..<equals]
