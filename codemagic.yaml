@@ -26,7 +26,9 @@ workflows:
               fi
             elif [[ $CURRENT_RT_OK -eq 1 && "$line" == *iPhone* ]]; then
               SIM_ID=$(printf '%s' "$line" | grep -Eo '[0-9A-Fa-f-]{36}' | head -1) || true
-              [[ -n "$SIM_ID" ]] && break
+              if [[ -n "$SIM_ID" ]]; then
+                break
+              fi
             fi
           done < <(xcrun simctl list devices available)
           echo "Simulator ID: $SIM_ID"
