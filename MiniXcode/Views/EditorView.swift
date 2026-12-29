@@ -2597,7 +2597,8 @@ private struct CodeTextView: UIViewRepresentable {
         )
         storage.beginEditing()
         for raw in touched {
-            if let safe = clamped(raw, in: textView), safe.length > 0 {
+            let safe = clamped(raw, in: textView)
+            if safe.length > 0 {
                 storage.removeAttribute(.backgroundColor, range: safe)
             }
         }
@@ -2607,7 +2608,8 @@ private struct CodeTextView: UIViewRepresentable {
             oldBold.append(range)
         }
         for raw in oldBold {
-            if let safe = clamped(raw, in: textView), safe.length > 0 {
+            let safe = clamped(raw, in: textView)
+            if safe.length > 0 {
                 storage.addAttribute(.font, value: regularFont, range: safe)
             }
         }
@@ -2619,7 +2621,8 @@ private struct CodeTextView: UIViewRepresentable {
             )
         }
         for range in matchRanges {
-            if let safe = clamped(range, in: textView) {
+            let safe = clamped(range, in: textView)
+            if safe.length > 0 {
                 storage.addAttribute(
                     .backgroundColor,
                     value: UIColor.systemYellow.withAlphaComponent(0.35),
@@ -2627,28 +2630,33 @@ private struct CodeTextView: UIViewRepresentable {
                 )
             }
         }
-        if let activeMatchRange,
-           let safe = clamped(activeMatchRange, in: textView) {
-            storage.addAttribute(
-                .backgroundColor,
-                value: UIColor.systemOrange.withAlphaComponent(0.55),
-                range: safe
-            )
+        if let activeMatchRange {
+            let safe = clamped(activeMatchRange, in: textView)
+            if safe.length > 0 {
+                storage.addAttribute(
+                    .backgroundColor,
+                    value: UIColor.systemOrange.withAlphaComponent(0.55),
+                    range: safe
+                )
+            }
         }
         for range in bracketRanges {
-            if let safe = clamped(range, in: textView) {
+            let safe = clamped(range, in: textView)
+            if safe.length > 0 {
                 storage.addAttributes([
                     .backgroundColor: UIColor.systemBlue.withAlphaComponent(0.28),
                     .font: boldFont,
                 ], range: safe)
             }
         }
-        if let unmatchedBracketRange,
-           let safe = clamped(unmatchedBracketRange, in: textView) {
-            storage.addAttributes([
-                .backgroundColor: UIColor.systemRed.withAlphaComponent(0.35),
-                .font: boldFont,
-            ], range: safe)
+        if let unmatchedBracketRange {
+            let safe = clamped(unmatchedBracketRange, in: textView)
+            if safe.length > 0 {
+                storage.addAttributes([
+                    .backgroundColor: UIColor.systemRed.withAlphaComponent(0.35),
+                    .font: boldFont,
+                ], range: safe)
+            }
         }
         storage.endEditing()
     }
