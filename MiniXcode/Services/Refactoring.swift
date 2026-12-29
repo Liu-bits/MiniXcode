@@ -737,16 +737,23 @@ extension Refactoring {
                 length: enclosing.block.closeOffset
                     - enclosing.block.openOffset + 1
             )
-            // 函数参数。
+            // 函数参数。声明在参数表里、引用在函数体里，
+            // 作用域必须同时覆盖参数声明与函数体，否则声明会被
+            // 误判为作用域外而漏改。
             if let params = parameters(
                 afterNameRange: enclosing.symbol.nameRange, masked: masked
             ), let param = params.first(where: { $0.name == name }) {
+                let fullScope = NSRange(
+                    location: min(scope.location, param.nameRange.location),
+                    length: scope.location + scope.length
+                        - min(scope.location, param.nameRange.location)
+                )
                 return (
                     makeSymbol(
                         nameRange: param.nameRange,
                         container: enclosing.symbol.name
                     ),
-                    scope
+                    fullScope
                 )
             }
             // for / if let / guard let / while let / catch let 绑定：
