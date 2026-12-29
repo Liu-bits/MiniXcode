@@ -7,6 +7,23 @@ import Foundation
 
 enum EditorSearch {
 
+    /// 查找/替换反复用同一查询词时复用编译好的正则，避免每次按键重建。
+    private static let regexCache: NSCache<NSString, NSRegularExpression> = {
+        let cache = NSCache<NSString, NSRegularExpression>()
+        cache.countLimit = 64
+        return cache
+    }()
+
+    private static func regex(pattern: String, options: NSRegularExpression.Options)
+        -> NSRegularExpression? {
+        let key = "\(options.rawValue)|\(pattern)" as NSString
+        if let cached = regexCache.object(forKey: key) { return cached }
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: options)
+        else { return nil }
+        regexCache.setObject(regex, forKey: key)
+        return regex
+    }
+
     /// 全部匹配位置（按出现顺序）。query 为空返回 []。
     static func matches(
         of query: String,
@@ -20,7 +37,7 @@ enum EditorSearch {
             : NSRegularExpression.escapedPattern(for: query)
         var options: NSRegularExpression.Options = []
         if !caseSensitive { options.insert(.caseInsensitive) }
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: options)
+        guard let regex = regex(pattern: pattern, options: options)
         else { return [] }
         let full = NSRange(location: 0, length: (text as NSString).length)
         return regex.matches(in: text, range: full).map(\.range)
