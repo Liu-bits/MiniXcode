@@ -277,6 +277,10 @@ public final class AppSettings: ObservableObject {
     public func resetToDefaults() {
         appearance = .system
         language = .system
+        // 属性观察器在同类内部赋值时可能不触发，显式落盘，
+        // 确保 AppleLanguages 与语言设置被同步重置。
+        defaults.set(MXLanguage.system.rawValue, forKey: Key.language)
+        applyAppleLanguages()
         editorFontSize = Self.defaultEditorFontSize
         formatIndentStyle = .infer
         formatTrimTrailingWhitespace = true

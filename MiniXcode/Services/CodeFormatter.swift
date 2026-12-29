@@ -503,6 +503,7 @@ public enum MXCodeFormatter {
         var previousLevel = 0
         var previousMaskedTrimmed = ""
         var previousWasBlank = true
+        var previousWasComment = false
         var continuationPending = false
         var sawUnbalanced = false
         var formatted: [OutputLine] = []
@@ -534,6 +535,7 @@ public enum MXCodeFormatter {
                     ))
                 }
                 previousWasBlank = true
+                previousWasComment = false
                 continue
             }
             blankRun = 0
@@ -554,6 +556,7 @@ public enum MXCodeFormatter {
                     sawUnbalanced: &sawUnbalanced
                 )
                 previousWasBlank = false
+                previousWasComment = false
                 continue
             }
 
@@ -563,6 +566,7 @@ public enum MXCodeFormatter {
                 previousLevel: previousLevel,
                 previousMaskedTrimmed: previousMaskedTrimmed,
                 previousWasBlank: previousWasBlank,
+                previousWasComment: previousWasComment,
                 continuationPending: continuationPending
             )
 
@@ -586,16 +590,20 @@ public enum MXCodeFormatter {
                 pendingSwitch: &pendingSwitch,
                 sawUnbalanced: &sawUnbalanced
             )
-            // 纯注释行（遮罩后为空）不更新续行/成员链上下文：
-            // 视图与 .modifier 之间夹一行注释，修饰符仍应
-            // 与视图齐平，而不是被当成表达式续行多缩一级。
-            if !maskedTrimmed.isEmpty {
+            // 纯注释行（遮罩后为空）结束续行状态，但不更新
+            // 成员链上下文：视图与 .modifier 之间夹一行注释，
+            // 修饰符仍应与视图齐平；而语句后的注释不应让
+            // 下一行继续按续行多缩一级。
+            if maskedTrimmed.isEmpty {
+                continuationPending = false
+            } else {
                 continuationPending = endsWithContinuation(
                     maskedTrimmed
                 )
                 previousLevel = level
                 previousMaskedTrimmed = maskedTrimmed
             }
+            previousWasComment = maskedTrimmed.isEmpty && !isBlank
             previousWasBlank = false
         }
 
@@ -631,6 +639,7 @@ public enum MXCodeFormatter {
         previousLevel: Int,
         previousMaskedTrimmed: String,
         previousWasBlank: Bool,
+        previousWasComment: Bool,
         continuationPending: Bool
     ) -> Int {
         let depth = stack.count
@@ -670,6 +679,11 @@ public enum MXCodeFormatter {
         //   收尾块的头行齐平，即当前深度；
         // - 否则是表达式续行 → 多一级。
         if maskedTrimmed.hasPrefix(".") {
+            // 视图与 .modifier 之间夹注释时，注释行不更新上下文，
+            // 修饰符应与视图齐平，而不是被当成表达式续行多缩一级。
+            if previousWasComment {
+                return level
+            }
             if previousMaskedTrimmed.hasPrefix(".") {
                 return previousLevel
             }
@@ -1023,10 +1037,20 @@ public enum MXCodeFormatter {
                     location: lineStart, length: location - lineStart
                 )
             )
+            // 选区片段美化后的续行只需与源行的缩进对齐，
+            // 不应把选区前的键名（如 "a": ）整段前缀到续行。
+            var lineIndent = ""
+            for character in baseIndent {
+                if character == " " || character == "\t" {
+                    lineIndent.append(character)
+                } else {
+                    break
+                }
+            }
             let shifted = pretty.components(separatedBy: "\n")
                 .enumerated()
                 .map { index, line in
-                    index == 0 || line.isEmpty ? line : baseIndent + line
+                    index == 0 || line.isEmpty ? line : lineIndent + line
                 }
                 .joined(separator: "\n")
             let result = NSMutableString(string: text)
@@ -1519,9 +1543,10 @@ public enum MXCodeFormatter {
                 continue
             }
             var content = trimmedTrailing(original)
-            // Markdown 行尾双空格是硬换行，保留恰好两个。
+            // Markdown 行尾双空格是硬换行，只保留恰好两个；
+            // 三个及以上空格按普通行尾空白去掉。
             if isMarkdown, !content.isEmpty,
-               original.hasSuffix("  ") {
+               original == content + "  " {
                 content += "  "
             }
             formatted.append(OutputLine(

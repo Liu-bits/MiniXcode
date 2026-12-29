@@ -1232,6 +1232,23 @@ public enum MXCommandRegistry {
                 best = max(best ?? Int.min, fieldScore + bonus)
             }
         }
+        // 快捷键按词匹配，不要求词序（"cmd shift p" 匹配
+        // "⇧⌘P shift command cmd ⌘ P"），避免长英文详情靠
+        // 子序列意外胜出。
+        if let shortcutText = command.shortcut?.searchText {
+            let queryTokens = query.lowercased()
+                .split(whereSeparator: { $0.isWhitespace })
+                .map(String.init)
+            let shortcutTokens = Set(
+                shortcutText.lowercased()
+                    .split(whereSeparator: { $0.isWhitespace })
+                    .map(String.init)
+            )
+            if queryTokens.count > 1,
+               queryTokens.allSatisfy({ shortcutTokens.contains($0) }) {
+                best = max(best ?? Int.min, 760 + 20)
+            }
+        }
         return best
     }
 
