@@ -711,9 +711,9 @@ struct BuildView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Text(s.t(
-                "无 dSYM（后端未产出调试符号）；导出 IPA 保持当前签名状态。",
-                "No dSYM (backend emits no debug symbols); exported IPA "
-                    + "keeps the current signing state."
+                "无 dSYM（本次构建未生成调试符号）；导出 IPA 保持当前签名状态。",
+                "No dSYM (this build did not generate debug symbols); exported "
+                    + "IPA keeps the current signing state."
             ))
             .font(.caption2)
             .foregroundStyle(.secondary)

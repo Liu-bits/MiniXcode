@@ -508,8 +508,8 @@ private struct ThemeEditView: View {
                     Text(s.t("名称与外观", "Name & Appearance"))
                 } footer: {
                     Text(s.t(
-                        "外观决定它用于浅色还是深色外观；改外观后保存会选中到新外观。",
-                        "Appearance decides whether it applies to light or dark; saving after a change selects it for the new appearance."
+                        "浅色与深色外观各有一套配色；改外观后保存会选中到新外观。",
+                        "Light and dark appearances each have their own palette; saving after a change selects it for the new appearance."
                     ))
                 }
 

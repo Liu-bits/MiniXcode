@@ -943,15 +943,16 @@ public enum BuildSettingBackendSupport: Equatable, Sendable {
         switch self {
         case .backendInputExists(let field):
             return chinese
-                ? "后端有对应输入 \(field)，但目前取项目记录/Scheme，"
-                    + "xcconfig 未接线"
-                : "Backend has \(field), but it currently reads the "
-                    + "project record/Scheme; xcconfig is not wired yet"
+                ? "这项设置目前由项目记录/Scheme 的 \(field) 决定，"
+                    + "修改这里的值暂不影响构建。"
+                : "The build currently reads \(field) from the project "
+                    + "or scheme; editing this value here does not "
+                    + "affect the build yet."
         case .storedOnly:
             return chinese
-                ? "当前后端不消费，仅保存（Xcode 可用）"
-                : "Not consumed by the current backend; stored only "
-                    + "(usable by Xcode)"
+                ? "当前版本只保存该值，暂不影响构建（可在 Xcode 中使用）。"
+                : "Saved only in this version; it does not affect the "
+                    + "build yet (usable in Xcode)."
         }
     }
 }
@@ -1463,10 +1464,10 @@ extension XCConfigDocument {
         // 条件赋值示例 / Conditional example:
         // SWIFT_OPTIMIZATION_LEVEL[config=Release] = -O
         // $(inherited) 保留上一层级的值 / keeps the lower level's value.
-        // 注意：MiniXcode 当前后端尚未把本文件传给编译器，
-        // 改这里不改变下一次构建（部署目标等仍取项目记录）。
-        // Note: MiniXcode's backend does not feed this file to the
-        // compiler yet; editing it does not change the next build.
+        // 注意：当前版本构建时暂未读取本文件，
+        // 修改这里暂不影响下一次构建（部署目标等仍取项目记录）。
+        // Note: this version does not read this file during builds yet;
+        // editing it does not change the next build.
 
         PRODUCT_BUNDLE_IDENTIFIER = \(bundleIdentifier)
         IPHONEOS_DEPLOYMENT_TARGET = \(deploymentTarget)

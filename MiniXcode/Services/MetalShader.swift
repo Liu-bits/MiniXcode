@@ -2428,7 +2428,7 @@ public enum MXMetalShaderHonesty {
             titleChinese: "绑定索引两边必须一致",
             titleEnglish: "Binding indices must match both sides",
             bodyChinese: "[[buffer(n)]] / [[texture(n)]] / "
-                + "[[sampler(n)]] 的 n 是参数表槽位：Swift 侧 "
+                + "[[sampler(n)]] 的 n 是参数索引：Swift 侧 "
                 + "setVertexBuffer / setFragmentTexture / "
                 + "setBuffer 的 index 必须与对应阶段函数的 n "
                 + "相同，资源才送得到参数手里。各阶段参数表"
@@ -2436,7 +2436,7 @@ public enum MXMetalShaderHonesty {
                 + "互不冲突；同一函数内同类索引重复才是错误。",
             bodyEnglish: "The n in [[buffer(n)]] / "
                 + "[[texture(n)]] / [[sampler(n)]] is an "
-                + "argument-table slot: index: in "
+                + "argument table index: the index in "
                 + "setVertexBuffer / setFragmentTexture / "
                 + "setBuffer must equal n for that stage or the "
                 + "resource never reaches the parameter. "

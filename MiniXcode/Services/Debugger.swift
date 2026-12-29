@@ -237,8 +237,8 @@ public final class DebuggerEngine: ObservableObject {
 
     public let isRealBackendAttached = false
     public var backendNotice: String {
-        "尚未接入 LLDB/真机调试后端：当前是断点模型与单步状态机，"
-            + "变量来自本地快照，不会控制正在运行的 App。"
+        "当前版本还不能连接真机上的 App：断点、变量与单步界面可先用，"
+            + "调试数据来自本地快照，不会暂停正在运行的 App。"
     }
 
     public init(breakpoints: [Breakpoint] = []) {
