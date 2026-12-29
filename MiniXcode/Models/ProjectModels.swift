@@ -3404,14 +3404,13 @@ final class WorkspaceStore: ObservableObject {
             }
             saveManifest()
             archiveState = .failed(message: message)
-            lastError = "提取失败：\(message)"
             log(.error, "提取失败：\(message)")
         }
     }
 
     func cancelExtraction() {
         extractionCancellation?.cancel()
-        log(.warning, "正在取消提取…")
+        log(.info, "正在取消提取…")
     }
 
     /// 清空已提取的工具链文件与 manifest（签名材料登记不受影响）。
