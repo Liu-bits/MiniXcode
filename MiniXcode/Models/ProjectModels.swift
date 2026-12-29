@@ -2697,6 +2697,8 @@ final class WorkspaceStore: ObservableObject {
         } else {
             signingManager.recordExpiredSession(email: email)
         }
+        // 付费/免费身份会影响推导出的到期时间，会话更新后重算一次。
+        syncSigningSlot()
     }
 
     // MARK: GitHub 仓库导入（与 PocketCommit 打通）
