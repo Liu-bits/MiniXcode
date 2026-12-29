@@ -88,6 +88,11 @@ struct EditorView: View {
     @State private var currentMatchIndex: Int?
     @State private var replaceMessage: String?
     @FocusState private var findFieldFocused: Bool
+    /// 查找结果（大文件放后台算，见 matchRequest task）。
+    @State private var matchResults: [NSRange] = []
+    @State private var matchLoading = false
+    /// 文件内容每次变化 +1，作为查找 task 的重跑键（不比较整串内容）。
+    @State private var contentGeneration = 0
 
     // 跳转行
     @State private var showGoToLine = false
@@ -173,12 +178,32 @@ struct EditorView: View {
         EditorSearch.lineCount(in: file.content)
     }
 
-    private var matches: [NSRange] {
-        guard showFindBar else { return [] }
-        return assistCache.matches(
-            content: file.content, query: findQuery,
+    /// 一次查找的全部输入。内容变化经 contentGeneration 参与相等判断，
+    /// 不在 body 里逐字比较整份源码。
+    private struct MatchRequest: Equatable {
+        var fileID: UUID
+        var generation: Int
+        var active: Bool
+        var query: String
+        var caseSensitive: Bool
+        var wholeWord: Bool
+    }
+
+    private var matchRequest: MatchRequest {
+        MatchRequest(
+            fileID: file.id, generation: contentGeneration,
+            active: showFindBar, query: findQuery,
             caseSensitive: caseSensitive, wholeWord: wholeWord
         )
+    }
+
+    /// 同步查找的文本上限（UTF-16）。再大就防抖后放后台线程，
+    /// 避免长文件里每敲一个字符都卡住主线程。
+    private static let syncFindLengthLimit = 180_000
+
+    private var matches: [NSRange] {
+        guard showFindBar else { return [] }
+        return matchResults
     }
 
     private var activeMatchRange: NSRange? {
@@ -332,6 +357,7 @@ struct EditorView: View {
         .onChange(of: findQuery) { _ in resetMatchCursor() }
         .onChange(of: caseSensitive) { _ in resetMatchCursor() }
         .onChange(of: wholeWord) { _ in resetMatchCursor() }
+        .task(id: matchRequest) { await refreshMatches(for: matchRequest) }
         .onChange(of: file.id) { _ in
             currentMatchIndex = nil
             replaceMessage = nil
@@ -367,6 +393,8 @@ struct EditorView: View {
             applyDefinitionJumpIfNeeded()
         }
         .onChange(of: file.content) { newValue in
+            // 查找结果随内容重算（大文件防抖，见 refreshMatches）。
+            contentGeneration &+= 1
             // 自己插入补全造成的变化不重新弹补全条。
             if newValue != lastAppliedCompletionText {
                 completionDismissed = false
@@ -2031,10 +2059,16 @@ struct EditorView: View {
                 }
                 .disabled(matches.isEmpty)
                 .accessibilityLabel("下一个匹配")
-                toggleChip("Aa", isOn: $caseSensitive)
-                    .accessibilityLabel("区分大小写")
-                toggleChip("全词", isOn: $wholeWord)
-                    .accessibilityLabel("全词匹配")
+                Menu {
+                    Toggle("区分大小写", isOn: $caseSensitive)
+                    Toggle("全词匹配", isOn: $wholeWord)
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .foregroundStyle(
+                            caseSensitive || wholeWord ? MXTheme.accent : .secondary
+                        )
+                }
+                .accessibilityLabel("查找选项")
                 Button {
                     withAnimation(.easeInOut(duration: 0.15)) {
                         showReplaceRow.toggle()
@@ -2045,11 +2079,7 @@ struct EditorView: View {
                 }
                 .accessibilityLabel("显示替换")
                 .mxAccessibilityToggleValue(showReplaceRow)
-                Button {
-                    showFindBar = false
-                    currentMatchIndex = nil
-                    replaceMessage = nil
-                } label: {
+                Button { closeFindBar() } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
                 }
@@ -2076,6 +2106,7 @@ struct EditorView: View {
                         Text(replaceMessage)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                     Spacer()
                 }
@@ -2086,29 +2117,11 @@ struct EditorView: View {
         .background(MXTheme.sidebarBackground.opacity(0.7))
     }
 
-    private func toggleChip(_ title: String, isOn: Binding<Bool>) -> some View {
-        Button {
-            isOn.wrappedValue.toggle()
-        } label: {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isOn.wrappedValue
-                            ? MXTheme.accent.opacity(0.2) : Color.clear)
-                )
-                .foregroundStyle(isOn.wrappedValue ? MXTheme.accent : .secondary)
-        }
-        .buttonStyle(.plain)
-        .mxAccessibilityToggleValue(isOn.wrappedValue)
-    }
-
     private var matchCountText: String {
         if findQuery.isEmpty { return "" }
+        if matchLoading { return "查找中…" }
         if matches.isEmpty { return "无结果" }
-        if let currentMatchIndex {
+        if let currentMatchIndex, matches.indices.contains(currentMatchIndex) {
             return "\(currentMatchIndex + 1)/\(matches.count)"
         }
         return "\(matches.count) 处"
@@ -2116,7 +2129,70 @@ struct EditorView: View {
 
     private func resetMatchCursor() {
         replaceMessage = nil
-        currentMatchIndex = matches.isEmpty ? nil : 0
+        currentMatchIndex = nil
+        matchLoading = false
+    }
+
+    /// 关闭查找栏并把焦点交回编辑器，光标留在当前匹配（没选过就留在原处）。
+    private func closeFindBar() {
+        let target = activeMatchRange.map {
+            NSRange(location: $0.location, length: $0.length)
+        } ?? NSRange(location: cursorOffset, length: 0)
+        showFindBar = false
+        currentMatchIndex = nil
+        replaceMessage = nil
+        matchLoading = false
+        matchResults = []
+        findFieldFocused = false
+        selectionToken += 1
+        selectionRequest = SelectionRequest(
+            range: target, token: selectionToken, focusEditor: true
+        )
+    }
+
+    /// 查找结果：小文件同步算（命中 EditorAssistCache 缓存），
+    /// 大文件先防抖再放后台线程，不阻塞主线程。
+    private func refreshMatches(for request: MatchRequest) async {
+        guard request.active, !request.query.isEmpty else {
+            matchResults = []
+            matchLoading = false
+            currentMatchIndex = nil
+            return
+        }
+        let content = file.content
+        let found: [NSRange]
+        matchLoading = false
+        if (content as NSString).length <= Self.syncFindLengthLimit {
+            found = assistCache.matches(
+                content: content, query: request.query,
+                caseSensitive: request.caseSensitive,
+                wholeWord: request.wholeWord
+            )
+        } else {
+            matchLoading = true
+            // 打字过程中不每次按键扫全文，停手后再算。
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled else { return }
+            let query = request.query
+            let caseSensitive = request.caseSensitive
+            let wholeWord = request.wholeWord
+            found = await Task.detached(priority: .userInitiated) {
+                EditorSearch.matches(
+                    of: query, in: content,
+                    caseSensitive: caseSensitive, wholeWord: wholeWord
+                )
+            }.value
+            guard !Task.isCancelled else { return }
+        }
+        matchLoading = false
+        matchResults = found
+        if found.isEmpty {
+            currentMatchIndex = nil
+        } else if let index = currentMatchIndex, found.indices.contains(index) {
+            // 保留用户当前停留的第几个匹配。
+        } else {
+            currentMatchIndex = 0
+        }
     }
 
     private func jumpToMatch(forward: Bool) {
@@ -2180,7 +2256,10 @@ struct EditorView: View {
             in: file.content, query: findQuery, replacement: replaceText,
             caseSensitive: caseSensitive, wholeWord: wholeWord
         )
-        guard result.count > 0 else { return }
+        guard result.count > 0 else {
+            replaceMessage = "没有可替换的匹配"
+            return
+        }
         if EditorSearch.lineCount(in: result.text)
             != EditorSearch.lineCount(in: file.content) {
             collapsedFoldLines = []
