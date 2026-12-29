@@ -613,14 +613,14 @@ struct CommandPaletteView: View {
         // 先关弹层再执行：命令可能要开另一个弹层（构建/Git 等）
         // 或把焦点还给编辑器（查找栏），同帧叠弹层会被吞。
         dismiss()
-        DispatchQueue.main.async {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
             onRunCommand(command.id)
         }
     }
 
     private func open(_ file: FileNode) {
         dismiss()
-        DispatchQueue.main.async {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
             onOpenFile(file)
         }
     }
