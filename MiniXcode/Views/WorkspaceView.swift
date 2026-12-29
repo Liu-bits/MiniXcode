@@ -2083,10 +2083,11 @@ private struct WorkspaceMoreActionsView: View {
         }
     }
 
-    /// 先关二级页，再在下一拍呈现目标页，避免两个 sheet 打架被吞。
+    /// 先关二级页，等关闭动画完成后再呈现目标页，避免两个 sheet
+    /// 同时提交导致目标页被系统吞掉。
     private func perform(_ action: @escaping () -> Void) {
         dismiss()
-        DispatchQueue.main.async {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
             action()
         }
     }
