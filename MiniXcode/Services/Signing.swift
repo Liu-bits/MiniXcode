@@ -38,7 +38,7 @@ public enum AppleIDLoginState: Equatable {
         switch self {
         case .signedOut: return "未登录 Apple ID"
         case .awaitingRealService(let email):
-            return "\(email)：尚未接入 Apple 真服务，未真正登录"
+            return "\(email)：当前版本不支持在线登录，请导入证书和描述文件"
         case .signedIn(let email, _, let isPaid):
             return isPaid ? "\(email)（付费开发者）" : "\(email)（免费 Apple ID）"
         case .sessionExpired(let email): return "\(email) 登录已过期"
@@ -203,8 +203,9 @@ public final class SigningManager: ObservableObject {
 
     public let isRealAppleServiceConnected = false
     public var serviceNotice: String {
-        "尚未接入 Apple 真服务：这里只管理登录状态与证书/描述文件槽位，"
-            + "不会真的登录、申请证书或续签，也不会保存你的密码。"
+        "当前版本不支持在线 Apple ID 登录或自动申请证书。"
+            + "导入证书（.cer/.crt/.p12）和描述文件（.mobileprovision）后，"
+            + "这里会显示签名状态与到期提醒；不会保存你的密码。"
     }
 
     public init(

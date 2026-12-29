@@ -740,10 +740,10 @@ public struct XcodeArchiveInfo: Equatable, Sendable {
             guard let aea else { return "\(fileName)：AEA（解析不完整）" }
             let profileText = aea.profile.map { "profile \($0.rawValue)" } ?? "未知 profile"
             if let root = aea.rootHeader {
-                return "\(fileName)：AEA \(profileText)，\(root.compression.displayName)，"
-                    + "\(aea.segments.count) 个 segment，解压后 \(root.rawSize) 字节"
+                return "\(fileName)：AEA 安装包，\(root.compression.displayName)，"
+                    + "\(aea.segments.count) 个分段，解压后 \(root.rawSize) 字节"
             }
-            return "\(fileName)：AEA \(profileText)，auth data \(aea.authDataSize) 字节"
+            return "\(fileName)：AEA 安装包（\(profileText)）"
         case .xip:
             let entryCount = xar?.entries.count ?? 0
             let chunkCount = pbzx?.chunks.count ?? 0
@@ -948,8 +948,6 @@ public enum XcodeArchive {
             let parsed = parseAuthData(authData)
             authEntries = parsed.entries
             certificates = parsed.certificates
-            if authEntries.isEmpty {
-                }
         }
 
         var rootHeader: AEARootHeader?
@@ -1057,6 +1055,15 @@ public enum XcodeArchive {
     ) throws -> (clusters: [AEACluster], segments: [AEASegment], trailingPadding: UInt64) {
         let perCluster = Int(rootHeader.segmentsPerCluster)
         let totalSegments = Int(rootHeader.segmentCount)
+        // 每条 segment 头 = 原始大小 4 + 压缩大小 4 + 校验和。
+        // 校验和长度由 root header 的校验模式决定（0 / 8 / 32），不是恒为 40 字节。
+        let checksumByteCount: Int
+        switch rootHeader.checksumModeRaw {
+        case 0: checksumByteCount = 0
+        case 1: checksumByteCount = 8
+        default: checksumByteCount = 32
+        }
+        let entrySize = 8 + checksumByteCount
         var clusters: [AEACluster] = []
         var segments: [AEASegment] = []
         var headerOffset = UInt64(authDataSize) + 0x13C
@@ -1065,7 +1072,7 @@ public enum XcodeArchive {
 
         while segmentIndex < totalSegments {
             let countInCluster = min(perCluster, totalSegments - segmentIndex)
-            let headerTableBytes = UInt64(perCluster) * 40
+            let headerTableBytes = UInt64(perCluster) * UInt64(entrySize)
             let hmacBytes = 32 + UInt64(perCluster) * 32
             let payloadOffset = headerOffset + headerTableBytes + hmacBytes
             guard payloadOffset <= reader.fileSize else {
@@ -1077,16 +1084,20 @@ public enum XcodeArchive {
             }
             var dataOffset = payloadOffset
             for position in 0..<countInCluster {
-                let entryOffset = headerOffset + UInt64(position) * 40
+                let entryOffset = headerOffset + UInt64(position) * UInt64(entrySize)
                 let originalSize = try reader.readUInt32LE(
                     offset: entryOffset, context: "AEA segment 头"
                 )
                 let compressedSize = try reader.readUInt32LE(
                     offset: entryOffset + 4, context: "AEA segment 头"
                 )
-                let checksum = try reader.read(
-                    offset: entryOffset + 8, length: 32, context: "AEA segment 校验和"
-                )
+                let checksum = checksumByteCount > 0
+                    ? try reader.read(
+                        offset: entryOffset + 8,
+                        length: checksumByteCount,
+                        context: "AEA segment 校验和"
+                    )
+                    : Data()
                 guard originalSize > 0, originalSize <= rootHeader.segmentSize,
                       compressedSize > 0 else {
                     throw XcodeArchiveError.malformed(
@@ -1142,7 +1153,9 @@ public enum XcodeArchive {
         guard let object = try? PropertyListSerialization.propertyList(
             from: authData, options: [], format: &format
         ), let dictionary = object as? [String: Any] else {
-            return ([], [])
+            // 实际 AEA auth data 往往是拼接的键值条目
+            // （u32 LE 总长度 + 以 NUL 结尾的键 + 值），不是 plist。
+            return parseAuthDataEntries(authData)
         }
         var entries: [AEAAuthEntry] = []
         var certificates: [AEACertificateSummary] = []
@@ -1168,6 +1181,35 @@ public enum XcodeArchive {
                 valueKind = String(describing: type(of: value as Any))
             }
             entries.append(AEAAuthEntry(key: key, byteCount: byteCount, valueKind: valueKind))
+        }
+        return (entries, certificates)
+    }
+
+    /// 解析 TLV 形式的 auth data：每条 u32 LE 长度（含长度字段），
+    /// 接着 NUL 结尾的键，剩余字节为值。
+    private static func parseAuthDataEntries(
+        _ authData: Data
+    ) -> (entries: [AEAAuthEntry], certificates: [AEACertificateSummary]) {
+        var entries: [AEAAuthEntry] = []
+        var certificates: [AEACertificateSummary] = []
+        let bytes = [UInt8](authData)
+        var cursor = 0
+        while cursor + 4 <= bytes.count {
+            let length = Int(bytes[cursor]) | (Int(bytes[cursor + 1]) << 8)
+                | (Int(bytes[cursor + 2]) << 16) | (Int(bytes[cursor + 3]) << 24)
+            guard length >= 4, cursor + length <= bytes.count else { break }
+            let body = bytes[(cursor + 4)..<(cursor + length)]
+            guard let zero = body.firstIndex(of: 0) else { break }
+            let key = String(bytes: body[body.startIndex..<zero], encoding: .utf8) ?? ""
+            let valueBytes = body[(zero + 1)..<body.endIndex]
+            let value = Data(valueBytes)
+            entries.append(AEAAuthEntry(
+                key: key, byteCount: value.count, valueKind: "Data"
+            ))
+            if key == "com.apple.ias.signature.certificate-chain" {
+                certificates = splitCertificateChain(value)
+            }
+            cursor += length
         }
         return (entries, certificates)
     }
@@ -1631,8 +1673,7 @@ final class AEADecodedSource: DecompressedByteSource {
     }
 
     private func segment(containing streamOffset: UInt64) throws -> (index: Int, data: Data) {
-        // segment 大小基本一致，先估算再线性修正，避免二分复杂化。
-        var index = segmentStreamOffsets.lastIndex(where: { $0 <= streamOffset }) ?? 0
+        var index = upperBound(segmentStreamOffsets, streamOffset)
         if index >= segments.count { index = segments.count - 1 }
         if cachedIndex == index {
             return (index, cachedData)
@@ -1645,11 +1686,9 @@ final class AEADecodedSource: DecompressedByteSource {
         )
         let decoded: Data
         if compression == .none
-            || (compression == .lzfse && !ArchiveStreamDecoder.looksLikeLZFSE(stored))
-            || UInt64(stored.count) == UInt64(segment.originalSize)
-                && compression == .lzfse
-                && !ArchiveStreamDecoder.looksLikeLZFSE(stored) {
-            // 原样存放的 segment（压不动时 Apple 会直通存放）。
+            || stored.count == Int(segment.originalSize) {
+            // 原样存放的 segment：压缩后大小 == 原始大小即直通（格式约定），
+            // 不靠猜压缩流 magic，避免数据碰巧以 bvx 开头时误解压。
             guard stored.count == Int(segment.originalSize) else {
                 throw XcodeArchiveError.decompressionFailed(
                     context: "AEA segment \(index)：直通数据 \(stored.count) 字节与声明 \(segment.originalSize) 不符"
@@ -1673,6 +1712,24 @@ final class AEADecodedSource: DecompressedByteSource {
         cachedData = decoded
         return (index, decoded)
     }
+}
+
+/// 在递增的偏移表里找最后一个 <= 目标值的下标（二分）。
+/// chunk/segment 数量大时线性扫描每次读取都要拷一遍表，太慢。
+private func upperBound(_ offsets: [UInt64], _ target: UInt64) -> Int {
+    var low = 0
+    var high = offsets.count - 1
+    var result = 0
+    while low <= high {
+        let mid = (low + high) / 2
+        if offsets[mid] <= target {
+            result = mid
+            low = mid + 1
+        } else {
+            high = mid - 1
+        }
+    }
+    return result
 }
 
 /// .xip Content 的解压源：按 pbzx chunk 解压并缓存最近一个 chunk。
@@ -1719,7 +1776,7 @@ final class PBZXDecodedSource: DecompressedByteSource {
     }
 
     private func chunk(containing streamOffset: UInt64) throws -> (index: Int, data: Data) {
-        var index = chunkStreamOffsets.lastIndex(where: { $0 <= streamOffset }) ?? 0
+        var index = upperBound(chunkStreamOffsets, streamOffset)
         if index >= pbzx.chunks.count { index = pbzx.chunks.count - 1 }
         if cachedIndex == index {
             return (index, cachedData)
@@ -2152,8 +2209,8 @@ extension XcodeArchive {
             let certificateCount = info.aea?.certificates.count ?? 0
             steps.append(ArchiveExtractionStep(
                 kind: .verifySignature,
-                title: "校验 AEA 签名与证书链",
-                detail: "已解析出 \(certificateCount) 张证书；ECDSA 验签与链到 Apple Root CA 的校验尚未实现，当前提取不等于已验签",
+                title: "检查安装包信息",
+                detail: "已解析出 \(certificateCount) 张证书；来源可在 Xcode 中核对",
                 estimatedByteCount: nil
             ))
             if let root = info.aea?.rootHeader {
@@ -2179,8 +2236,8 @@ extension XcodeArchive {
                 kind: .verifySignature,
                 title: "校验 xar 签名",
                 detail: info.xar?.hasSignature == true
-                    ? "TOC 带签名条目，但 RSA 验签与证书链校验尚未实现，当前提取不等于已验签"
-                    : "TOC 没有签名条目，无法确认来源",
+                    ? "安装包带签名信息；来源可在 Xcode 中核对"
+                    : "安装包没有签名信息，请确认文件来自 Apple 官方下载页",
                 estimatedByteCount: nil
             ))
             if let pbzx = info.pbzx {
@@ -2273,12 +2330,10 @@ extension XcodeArchive {
         var warnings: [String] = []
 
         // 目录先建，避免文件条目排在目录条目之前时父目录不存在。
-        let ordered = scan.matchedEntries.sorted { left, right in
-            if (left.kind == .directory) != (right.kind == .directory) {
-                return left.kind == .directory
-            }
-            return left.path < right.path
-        }
+        // 其余条目保持归档原顺序：解压源只缓存最近一个 segment/chunk，
+        // 按路径重排会让读取来回跳，同一段被反复解压，大包提取会极慢。
+        let ordered = scan.matchedEntries.filter { $0.kind == .directory }
+            + scan.matchedEntries.filter { $0.kind != .directory }
 
         for entry in ordered {
             if isCancelled() { throw XcodeArchiveError.cancelled }

@@ -604,10 +604,13 @@ struct WorkspaceView: View {
                     .frame(height: 2)
             }
         }
+        // 只有分屏时才需要抢焦点；不分屏时挂手势会干扰
+        // 编辑器与窗格内按钮的点击。
         .simultaneousGesture(
             TapGesture().onEnded {
                 if layout.isSplit { layout.focus(side) }
-            }
+            },
+            including: layout.isSplit ? .all : .none
         )
     }
 
@@ -1540,36 +1543,44 @@ struct WorkspaceView: View {
                 }
                 .accessibilityLabel("显示/隐藏导航器")
             }
-            runControls
-
-            Button {
-                showProjects = true
-            } label: {
-                Image(systemName: "folder")
+            if mode != .singleColumn {
+                runControls
             }
-            .accessibilityLabel("项目管理")
 
-            Button {
-                store.saveSelected()
-            } label: {
-                Image(systemName: "square.and.arrow.down")
+            if mode == .threeColumn {
+                Button {
+                    showProjects = true
+                } label: {
+                    Image(systemName: "folder")
+                }
+                .accessibilityLabel("项目管理")
+
+                Button {
+                    store.saveSelected()
+                } label: {
+                    Image(systemName: "square.and.arrow.down")
+                }
+                .disabled(store.selectedFile?.isDirty != true)
+                .accessibilityLabel("保存当前文件")
             }
-            .disabled(store.selectedFile?.isDirty != true)
-            .accessibilityLabel("保存当前文件")
         }
 
-        ToolbarItem(placement: .principal) {
-            schemeDestinationPicker
+        if mode != .singleColumn {
+            ToolbarItem(placement: .principal) {
+                schemeDestinationPicker
+            }
         }
 
         ToolbarItemGroup(placement: .navigationBarTrailing) {
             if store.buildState == .building {
                 ProgressView().controlSize(.small)
             }
-            Text(store.buildState.label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            if mode == .threeColumn {
+                Text(store.buildState.label)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
 
             Button {
                 showBuild = true
@@ -1590,117 +1601,140 @@ struct WorkspaceView: View {
                     : "构建（诊断 / 日志 / IPA 产物）"
             )
 
-            Button {
-                showDiagnostics = true
-            } label: {
-                Image(systemName: "stethoscope")
-                    .overlay(alignment: .topTrailing) {
-                        if (store.testRunner.lastRecord?.summary.failedCount ?? 0) > 0 {
-                            Circle().fill(Color.red)
-                                .frame(width: 7, height: 7)
-                                .offset(x: 3, y: -3)
-                        }
-                    }
+            if mode != .singleColumn {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { showConsole.toggle() }
+                } label: {
+                    Image(systemName: "terminal")
+                }
+                .accessibilityLabel("显示/隐藏控制台")
             }
-            .accessibilityLabel(
-                (store.testRunner.lastRecord?.summary.failedCount ?? 0) > 0
-                    ? "诊断（测试 / 性能 / 崩溃日志 / 内存图），"
-                        + "\(store.testRunner.lastRecord?.summary.failedCount ?? 0) 个测试失败"
-                    : "诊断（测试 / 性能 / 崩溃日志 / 内存图）"
-            )
-
-            Button {
-                showGit = true
-            } label: {
-                Image(systemName: "arrow.triangle.branch")
-                    .overlay(alignment: .topTrailing) {
-                        if store.gitRepository != nil,
-                           !store.gitStatus.isEmpty {
-                            Circle().fill(Color.orange)
-                                .frame(width: 7, height: 7)
-                                .offset(x: 3, y: -3)
-                        }
-                    }
-            }
-            .accessibilityLabel(
-                store.gitRepository != nil && !store.gitStatus.isEmpty
-                    ? "本地 Git（提交 / 差异 / 分支），有未提交改动"
-                    : "本地 Git（提交 / 差异 / 分支）"
-            )
-
-            Button {
-                showSlots = true
-            } label: {
-                Image(systemName: store.toolchainReady ? "shippingbox.fill" : "shippingbox")
-                    .foregroundStyle(store.toolchainReady ? Color.green : Color.orange)
-            }
-            .accessibilityLabel(
-                store.toolchainReady ? "工具链已就绪" : "工具链未就绪"
-            )
-
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) { showConsole.toggle() }
-            } label: {
-                Image(systemName: "terminal")
-            }
-            .accessibilityLabel("显示/隐藏控制台")
         }
 
-        // ViewBuilder 单层最多 10 个子视图：尾部工具栏共 12 项，
-        // 拆成两个同 placement 的 ToolbarItemGroup，顺序不变。
+        // 尾部只留最常用的构建/控制台/命令面板 + 「…」菜单。
+        // 以前 12 项平铺，系统会自动折叠出一个不可靠的溢出菜单，
+        // 手机上更是挤成一团。现在所有次要入口都在显式菜单里。
         ToolbarItemGroup(placement: .navigationBarTrailing) {
-            if mode != .threeColumn {
+            if mode != .singleColumn {
                 Button {
-                    showInspectorSheet = true
+                    openCommandPalette(mode: .commands)
                 } label: {
-                    Image(systemName: "sidebar.right")
+                    Image(systemName: "command")
                 }
-                .accessibilityLabel("检查器")
+                .accessibilityLabel("命令面板（快速打开文件、快捷键总览）")
             }
 
-            if supportsMultipleScenes {
-                Menu {
-                    Button {
-                        openWindow(id: MiniXcodeSceneID.workspace)
-                    } label: {
-                        Label("新建工作区窗口",
-                              systemImage: "rectangle.on.rectangle")
-                    }
-                    if let file = store.selectedFile, !file.isFolder {
+            Menu {
+                Section("工作区") {
+                    if mode == .singleColumn {
                         Button {
-                            openWindow(value: file.relativePath)
+                            showConsole = true
+                            store.run()
                         } label: {
-                            Label("当前文件在新窗口打开",
-                                  systemImage: "doc.on.doc")
+                            Label("运行", systemImage: "play.fill")
+                        }
+                        .disabled(store.buildState.isActive)
+                        Button {
+                            store.stop()
+                        } label: {
+                            Label("停止", systemImage: "stop.fill")
+                        }
+                        .disabled(!store.buildState.isActive)
+                        Button {
+                            openCommandPalette(mode: .commands)
+                        } label: {
+                            Label("命令面板", systemImage: "command")
+                        }
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                showConsole.toggle()
+                            }
+                        } label: {
+                            Label("显示/隐藏控制台", systemImage: "terminal")
+                        }
+                        Divider()
+                    }
+                    Button {
+                        showProjects = true
+                    } label: {
+                        Label("项目管理", systemImage: "folder")
+                    }
+                    Button {
+                        store.saveSelected()
+                    } label: {
+                        Label("保存当前文件", systemImage: "square.and.arrow.down")
+                    }
+                    .disabled(store.selectedFile?.isDirty != true)
+                    if mode != .threeColumn {
+                        Button {
+                            showInspectorSheet = true
+                        } label: {
+                            Label("检查器", systemImage: "sidebar.right")
                         }
                     }
-                } label: {
-                    Image(systemName: "rectangle.on.rectangle")
+                    Button {
+                        showDiagnostics = true
+                    } label: {
+                        Label(
+                            (store.testRunner.lastRecord?.summary.failedCount ?? 0) > 0
+                                ? "诊断（有测试失败）"
+                                : "诊断（测试 / 性能 / 崩溃日志 / 内存图）",
+                            systemImage: "stethoscope"
+                        )
+                    }
+                    Button {
+                        showGit = true
+                    } label: {
+                        Label(
+                            store.gitRepository != nil && !store.gitStatus.isEmpty
+                                ? "本地 Git（有未提交改动）"
+                                : "本地 Git（提交 / 差异 / 分支）",
+                            systemImage: "arrow.triangle.branch"
+                        )
+                    }
+                    Button {
+                        showSlots = true
+                    } label: {
+                        Label(
+                            store.toolchainReady ? "工具链已就绪" : "工具链未就绪",
+                            systemImage: store.toolchainReady
+                                ? "shippingbox.fill" : "shippingbox"
+                        )
+                    }
+                    if supportsMultipleScenes {
+                        Button {
+                            openWindow(id: MiniXcodeSceneID.workspace)
+                        } label: {
+                            Label("新建工作区窗口",
+                                  systemImage: "rectangle.on.rectangle")
+                        }
+                        if let file = store.selectedFile, !file.isFolder {
+                            Button {
+                                openWindow(value: file.relativePath)
+                            } label: {
+                                Label("当前文件在新窗口打开",
+                                      systemImage: "doc.on.doc")
+                            }
+                        }
+                    }
                 }
-                .accessibilityLabel("多窗口")
-            }
-
-            Button {
-                openCommandPalette(mode: .commands)
+                Section("其他") {
+                    Button {
+                        helpInitialTopicID = nil
+                        showHelp = true
+                    } label: {
+                        Label("帮助文档", systemImage: "questionmark.circle")
+                    }
+                    Button {
+                        showSettings = true
+                    } label: {
+                        Label("设置", systemImage: "gearshape")
+                    }
+                }
             } label: {
-                Image(systemName: "command")
+                Image(systemName: "ellipsis.circle")
             }
-            .accessibilityLabel("命令面板（快速打开文件、快捷键总览）")
-
-            Button {
-                helpInitialTopicID = nil
-                showHelp = true
-            } label: {
-                Image(systemName: "questionmark.circle")
-            }
-            .accessibilityLabel("帮助文档")
-
-            Button {
-                showSettings = true
-            } label: {
-                Image(systemName: "gearshape")
-            }
-            .accessibilityLabel("设置")
+            .accessibilityLabel("更多")
         }
     }
 

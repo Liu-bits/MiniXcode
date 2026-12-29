@@ -478,8 +478,13 @@ struct EditorView: View {
                 text: Binding(
                     get: { file.content },
                     set: { newValue in
+                        let wasDirty = file.isDirty
                         file.content = newValue
-                        onContentChanged()
+                        // 只在未保存 → 未保存第一次出现时通知工作区，
+                        // 不要每敲一个字都让整个工作区重绘一遍。
+                        if !wasDirty && file.isDirty {
+                            onContentChanged()
+                        }
                     }
                 ),
                 currentLine: $currentLine,
@@ -1695,6 +1700,9 @@ struct EditorView: View {
 
     // MARK: - 查找/替换栏
 
+    /// 编辑器右上角工具条：只留最常用的查找/跳转行，
+    /// 其余工具收进「…」菜单。以前九组图标平铺，
+    /// 窄屏会被裁到屏幕外，点不到也看不见。
     private var editorToolButtons: some View {
         HStack(spacing: 2) {
             Button {
@@ -1702,7 +1710,7 @@ struct EditorView: View {
                 findFieldFocused = true
             } label: {
                 Image(systemName: "magnifyingglass")
-                    .frame(width: 30, height: 30)
+                    .frame(width: 32, height: 32)
             }
             .accessibilityLabel("查找")
             Button {
@@ -1710,18 +1718,29 @@ struct EditorView: View {
                 showGoToLine = true
             } label: {
                 Image(systemName: "list.number")
-                    .frame(width: 30, height: 30)
+                    .frame(width: 32, height: 32)
             }
             .accessibilityLabel("跳转到行")
-            Button {
-                performGoToDefinition()
-            } label: {
-                Image(systemName: "arrow.right.circle")
-                    .frame(width: 30, height: 30)
-            }
-            .accessibilityLabel("跳转到定义（项目内符号）")
-            if isSwiftFile {
-                Menu {
+            Menu {
+                Button {
+                    performGoToDefinition()
+                } label: {
+                    Label("跳转到定义", systemImage: "arrow.right.circle")
+                }
+                if isSwiftSourceFile {
+                    Button {
+                        performQuickHelp()
+                    } label: {
+                        Label("快速帮助", systemImage: "questionmark.circle")
+                    }
+                    Button {
+                        performAddDocComment()
+                    } label: {
+                        Label("添加文档注释", systemImage: "text.badge.plus")
+                    }
+                }
+                if isSwiftFile {
+                    Divider()
                     Button {
                         beginRename()
                     } label: {
@@ -1740,45 +1759,19 @@ struct EditorView: View {
                     Button {
                         beginExtractHints()
                     } label: {
-                        Label(
-                            "提取方法提示（长函数）…",
-                            systemImage: "lightbulb"
-                        )
-                    }
-                } label: {
-                    Image(systemName: "wrench.and.screwdriver")
-                        .frame(width: 30, height: 30)
-                }
-                .accessibilityLabel("重构：重命名符号、提取方法")
-            }
-            if isSwiftSourceFile {
-                Menu {
-                    Button {
-                        performQuickHelp()
-                    } label: {
-                        Label("快速帮助", systemImage: "questionmark.circle")
-                    }
-                    Button {
-                        performAddDocComment()
-                    } label: {
-                        Label("添加文档注释",
-                              systemImage: "text.badge.plus")
+                        Label("提取方法提示（长函数）…",
+                              systemImage: "lightbulb")
                     }
                     Divider()
                     Button {
-                        performGoToDefinition()
+                        performLint()
                     } label: {
-                        Label("跳转到定义",
-                              systemImage: "arrow.right.circle")
+                        Label("Lint 检查当前文件",
+                              systemImage: "checkmark.shield")
                     }
-                } label: {
-                    Image(systemName: "text.book.closed")
-                        .frame(width: 30, height: 30)
                 }
-                .accessibilityLabel("文档：快速帮助与添加文档注释")
-            }
-            if canFormatCurrentFile {
-                Menu {
+                if canFormatCurrentFile {
+                    Divider()
                     Button {
                         performFormat(selectionOnly: false)
                     } label: {
@@ -1794,22 +1787,8 @@ struct EditorView: View {
                             systemImage: "text.indent"
                         )
                     }
-                } label: {
-                    Image(systemName: "text.alignleft")
-                        .frame(width: 30, height: 30)
                 }
-                .accessibilityLabel("代码格式化：全文或选区重新缩进")
-            }
-            if isSwiftFile {
-                Button {
-                    performLint()
-                } label: {
-                    Image(systemName: "checkmark.shield")
-                        .frame(width: 30, height: 30)
-                }
-                .accessibilityLabel("Lint 检查当前文件")
-            }
-            Menu {
+                Divider()
                 Button {
                     snippetDraftBody = nil
                     showSnippetLibrary = true
@@ -1829,41 +1808,22 @@ struct EditorView: View {
                 Button {
                     jumpToNextSnippetPlaceholder()
                 } label: {
-                    Label(
-                        "下一个占位符",
-                        systemImage: "text.cursor"
-                    )
+                    Label("下一个占位符", systemImage: "text.cursor")
                 }
-            } label: {
-                Image(systemName: "curlybraces")
-                    .frame(width: 30, height: 30)
-            }
-            .accessibilityLabel("代码片段库：插入、存为片段、占位符跳转")
-            if codeAssistEnabled {
-                Menu {
+                if codeAssistEnabled {
+                    Divider()
                     Button {
                         foldCurrentBlock()
                     } label: {
                         Label("折叠当前代码块",
                               systemImage: "chevron.up.chevron.down")
                     }
-                    .disabled(EditorAssist.foldTarget(
-                        atLine: currentLine ?? 1, regions: foldRegions,
-                        collapsed: effectiveCollapsedFoldLines,
-                        folding: true
-                    ) == nil)
                     Button {
                         unfoldCurrentBlock()
                     } label: {
                         Label("展开当前代码块",
                               systemImage: "arrow.up.and.down")
                     }
-                    .disabled(EditorAssist.foldTarget(
-                        atLine: currentLine ?? 1, regions: foldRegions,
-                        collapsed: effectiveCollapsedFoldLines,
-                        folding: false
-                    ) == nil)
-                    Divider()
                     Button {
                         foldAllBlocks()
                     } label: {
@@ -1878,30 +1838,27 @@ struct EditorView: View {
                               systemImage: "rectangle.expand.vertical")
                     }
                     .disabled(effectiveCollapsedFoldLines.isEmpty)
-                } label: {
-                    Image(systemName: "chevron.up.chevron.down")
-                        .frame(width: 30, height: 30)
                 }
-                .accessibilityLabel("代码折叠")
-            }
-            if previewable || previewMode != .editor {
-                Menu {
+                if previewable || previewMode != .editor {
+                    Divider()
                     previewModeButton(.editor, title: "仅编辑",
                                       systemImage: "pencil")
                     previewModeButton(.split, title: "编辑 + 预览分屏",
                                       systemImage: "rectangle.split.2x1")
                     previewModeButton(.preview, title: "仅预览",
                                       systemImage: "eye")
-                } label: {
-                    Image(systemName: previewMode == .editor
-                        ? "eye" : "eye.fill")
-                        .frame(width: 30, height: 30)
                 }
-                .accessibilityLabel("SwiftUI 预览（本地解释渲染子集）")
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .frame(width: 32, height: 32)
             }
+            .accessibilityLabel("更多编辑工具")
         }
         .font(.subheadline)
-        .mxGlassCapsule()
+        .background(.thinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(
+            MXTheme.separator.opacity(0.5), lineWidth: 0.5
+        ))
         .padding(8)
     }
 
@@ -2538,6 +2495,30 @@ private struct CodeTextView: UIViewRepresentable {
         )
     }
 
+    /// 就地更新属性，不替换文本。
+    /// 替换 attributedText 会重置 UIKit 的选区与滚动状态，
+    /// 每敲一个字都重设一次就是卡顿和闪烁的根源。
+    private func applyHighlight(
+        _ highlighted: NSAttributedString, to textView: UITextView
+    ) {
+        let storage = textView.textStorage
+        guard storage.length == highlighted.length else {
+            let selection = textView.selectedRange
+            textView.attributedText = highlighted
+            textView.selectedRange = clamped(selection, in: textView)
+            return
+        }
+        let full = NSRange(location: 0, length: storage.length)
+        storage.beginEditing()
+        storage.setAttributes(typingAttributes, range: full)
+        highlighted.enumerateAttributes(
+            in: NSRange(location: 0, length: highlighted.length)
+        ) { attributes, range, _ in
+            storage.setAttributes(attributes, range: range)
+        }
+        storage.endEditing()
+    }
+
     func updateUIView(_ textView: UITextView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
@@ -2573,7 +2554,11 @@ private struct CodeTextView: UIViewRepresentable {
                 selection = textView.selectedRange
             }
             textView.font = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-            textView.attributedText = highlightedText()
+            if needsTextSync {
+                textView.attributedText = highlightedText()
+            } else {
+                applyHighlight(highlightedText(), to: textView)
+            }
             textView.typingAttributes = typingAttributes
             textView.selectedRange = clamped(selection, in: textView)
         }
@@ -2788,16 +2773,17 @@ private struct CodeTextView: UIViewRepresentable {
                 updateCursor(textView)
                 // 重新高亮并恢复光标（匹配/括号区间随即由
                 // updateUIView 按新文本与光标刷新）。
-                let selection = textView.selectedRange
-                textView.attributedText = SwiftHighlighter.highlight(
-                    newDisplay, currentLine: parent.displayCurrentLine,
-                    fontSize: parent.fontSize, theme: parent.theme,
-                    matchRanges: parent.matchRanges,
-                    activeMatchRange: parent.activeMatchRange,
-                    bracketRanges: parent.bracketRanges,
-                    unmatchedBracketRange: parent.unmatchedBracketRange
+                parent.applyHighlight(
+                    SwiftHighlighter.highlight(
+                        newDisplay, currentLine: parent.displayCurrentLine,
+                        fontSize: parent.fontSize, theme: parent.theme,
+                        matchRanges: parent.matchRanges,
+                        activeMatchRange: parent.activeMatchRange,
+                        bracketRanges: parent.bracketRanges,
+                        unmatchedBracketRange: parent.unmatchedBracketRange
+                    ),
+                    to: textView
                 )
-                textView.selectedRange = selection
                 lastDisplayText = newDisplay
                 return
             }
@@ -2874,10 +2860,15 @@ private struct CodeTextView: UIViewRepresentable {
             let displayLine = newProjection.displayLine(
                 forSourceLine: cursorLine
             )
-            textView.attributedText = SwiftHighlighter.highlight(
+            let highlighted = SwiftHighlighter.highlight(
                 newProjection.displayText, currentLine: displayLine,
                 fontSize: parent.fontSize, theme: parent.theme
             )
+            if displayUnchanged {
+                parent.applyHighlight(highlighted, to: textView)
+            } else {
+                textView.attributedText = highlighted
+            }
             if let displaySelectionOverride, displayUnchanged {
                 textView.selectedRange = clamped(
                     displaySelectionOverride, in: textView
@@ -3031,7 +3022,17 @@ enum SwiftHighlighter {
         "while", "as", "Any", "false", "is", "nil", "self", "Self", "super",
         "throws", "true", "try", "async", "await", "actor", "some", "any",
         "weak", "unowned", "lazy", "final", "override", "required", "convenience",
-        "mutating", "nonmutating", "optional", "indirect", "isolated", "nonisolated"
+        "mutating", "nonmutating", "optional", "indirect", "isolated", "nonisolated",
+        // 其他常见语言的关键字（JS/TS/C/C++/Python 等）
+        "function", "const", "export", "from", "interface", "extends",
+        "implements", "new", "this", "null", "undefined", "typeof", "instanceof",
+        "void", "int", "float", "double", "char", "bool", "long", "short",
+        "unsigned", "signed", "sizeof", "template", "namespace", "using",
+        "virtual", "explicit", "inline", "constexpr", "auto", "def", "elif",
+        "lambda", "pass", "with", "yield", "global", "nonlocal", "None",
+        "True", "False", "not", "and", "or", "print", "package", "go",
+        "select", "chan", "range", "type", "match", "fn", "pub", "impl",
+        "trait", "use", "mod", "crate", "unsafe"
     ]
 
     static func highlight(
@@ -3057,15 +3058,17 @@ enum SwiftHighlighter {
         let fullRange = NSRange(location: 0, length: result.length)
         guard fullRange.length > 0 else { return result }
 
-        // 顺序：先类型/数字/关键字/属性，最后字符串与注释覆盖，避免注释里误染
-        apply(#"\b[A-Z][A-Za-z0-9_]*\b"#, color: theme.type.uiColor, to: result, range: fullRange)
-        apply(#"\b\d[\d_]*(?:\.\d+)?\b"#, color: theme.number.uiColor, to: result, range: fullRange)
-        apply(#"@[A-Za-z_][A-Za-z0-9_]*"#, color: theme.attribute.uiColor, to: result, range: fullRange)
-        apply(#"#[A-Za-z_][A-Za-z0-9_]*"#, color: theme.attribute.uiColor, to: result, range: fullRange)
+        // 顺序：先类型/数字/关键字/属性，最后字符串与注释覆盖，避免注释里误染。
+        // 正则全部只编译一次（以前每次高亮都重新编译 8 条正则，
+        // 大文件每敲一个字都卡一下的主因之一）。
+        apply(Self.typeRegex, color: theme.type.uiColor, to: result, range: fullRange)
+        apply(Self.numberRegex, color: theme.number.uiColor, to: result, range: fullRange)
+        apply(Self.atRegex, color: theme.attribute.uiColor, to: result, range: fullRange)
+        apply(Self.hashRegex, color: theme.attribute.uiColor, to: result, range: fullRange)
         applyKeywordPass(to: result, range: fullRange, color: theme.keyword.uiColor)
-        apply(#""(?:\\.|[^"\\])*""#, color: theme.string.uiColor, to: result, range: fullRange)
-        apply(#"//[^\n]*"#, color: theme.comment.uiColor, to: result, range: fullRange)
-        apply(#"/\*[\s\S]*?\*/"#, color: theme.comment.uiColor, to: result, range: fullRange)
+        apply(Self.stringRegex, color: theme.string.uiColor, to: result, range: fullRange)
+        apply(Self.lineCommentRegex, color: theme.comment.uiColor, to: result, range: fullRange)
+        apply(Self.blockCommentRegex, color: theme.comment.uiColor, to: result, range: fullRange)
 
         if let currentLine {
             let lineRange = rangeOfLine(currentLine, in: source)
@@ -3130,8 +3133,16 @@ enum SwiftHighlighter {
         return NSRange(location: range.location, length: size)
     }
 
-    private static func apply(_ pattern: String, color: UIColor, to string: NSMutableAttributedString, range: NSRange) {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return }
+    private static let typeRegex = try! NSRegularExpression(pattern: #"\b[A-Z][A-Za-z0-9_]*\b"#)
+    private static let numberRegex = try! NSRegularExpression(pattern: #"\b\d[\d_]*(?:\.\d+)?\b"#)
+    private static let atRegex = try! NSRegularExpression(pattern: #"@[A-Za-z_][A-Za-z0-9_]*"#)
+    private static let hashRegex = try! NSRegularExpression(pattern: #"#[A-Za-z_][A-Za-z0-9_]*"#)
+    private static let keywordRegex = try! NSRegularExpression(pattern: #"\b[A-Za-z_][A-Za-z0-9_]*\b"#)
+    private static let stringRegex = try! NSRegularExpression(pattern: #""(?:\\.|[^"\\\n])*""#)
+    private static let lineCommentRegex = try! NSRegularExpression(pattern: #"//[^\n]*"#)
+    private static let blockCommentRegex = try! NSRegularExpression(pattern: #"/\*[\s\S]*?\*/"#)
+
+    private static func apply(_ regex: NSRegularExpression, color: UIColor, to string: NSMutableAttributedString, range: NSRange) {
         regex.enumerateMatches(in: string.string, range: range) { match, _, _ in
             guard let match else { return }
             string.addAttribute(.foregroundColor, value: color, range: match.range)
@@ -3139,9 +3150,8 @@ enum SwiftHighlighter {
     }
 
     private static func applyKeywordPass(to string: NSMutableAttributedString, range: NSRange, color: UIColor) {
-        guard let regex = try? NSRegularExpression(pattern: #"\b[A-Za-z_][A-Za-z0-9_]*\b"#) else { return }
         let source = string.string as NSString
-        regex.enumerateMatches(in: string.string, range: range) { match, _, _ in
+        keywordRegex.enumerateMatches(in: string.string, range: range) { match, _, _ in
             guard let match else { return }
             let word = source.substring(with: match.range)
             if keywords.contains(word) {

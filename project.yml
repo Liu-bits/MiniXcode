@@ -45,6 +45,27 @@ targets:
         UIRequiresFullScreen: false
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.minixcode.aea-archive
+            UTTypeDescription: Apple Encrypted Archive
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - aea
+          - UTTypeIdentifier: com.minixcode.xip-archive
+            UTTypeDescription: Xcode Archive
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - xip
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Xcode Installer Archive
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - com.minixcode.aea-archive
+              - com.minixcode.xip-archive
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.minixcode.app

@@ -416,16 +416,6 @@ struct SettingsView: View {
                     ? s.t("已启用（iOS 26+）", "On (iOS 26+)")
                     : s.t("兼容材质（iOS 16–25）", "Material fallback (iOS 16–25)")
             )
-            LabeledContent(
-                s.t("工具链槽位", "Toolchain slots"),
-                value: "\(store.readySlotCount)/\(store.archiveSlots.count)"
-            )
-            VStack(alignment: .leading, spacing: 2) {
-                Text("\(s.t("编译后端", "Compiler backend"))：\(store.build.backendName)")
-                Text(store.build.capabilities.detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
         }
     }
 
