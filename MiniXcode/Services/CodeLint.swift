@@ -443,7 +443,8 @@ public enum MXCodeLinter {
     /// 时叠加其子集（disabled_rules 与阈值）并在报告里标明。
     public static func lintProject(
         files: [ProjectFileSnapshot],
-        configuration: MXLintConfiguration = MXLintConfiguration()
+        configuration: MXLintConfiguration = MXLintConfiguration(),
+        shouldCancel: () -> Bool = { false }
     ) -> MXLintReport {
         var config = configuration
         var report = MXLintReport()
@@ -463,6 +464,7 @@ public enum MXCodeLinter {
             }
             .sorted { $0.path < $1.path }
         for file in swiftFiles {
+            if shouldCancel() { break }
             let result = lintFile(
                 text: file.content, filePath: file.path,
                 configuration: config

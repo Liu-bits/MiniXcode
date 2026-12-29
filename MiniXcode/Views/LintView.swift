@@ -17,13 +17,13 @@ struct LintView: View {
     var onJump: (MXLintIssue) -> Void
     /// 修复单条，返回修复后重新检查的报告；
     /// 返回 nil 表示原文已变、修复被跳过。
-    var onFix: (MXLintIssue) -> MXLintReport?
+    var onFix: (MXLintIssue, MXCancellationFlag) async -> MXLintReport?
     /// 修复全部可修复项，返回新报告与应用/跳过计数。
-    var onFixAll: () -> (
+    var onFixAll: (MXCancellationFlag) async -> (
         report: MXLintReport, applied: Int, skipped: Int
     )
     /// 重新检查（不改任何文件）。
-    var onRerun: () -> MXLintReport
+    var onRerun: (MXCancellationFlag) async -> MXLintReport
 
     @EnvironmentObject private var settings: AppSettings
     @Environment(\.dismiss) private var dismiss
@@ -31,17 +31,21 @@ struct LintView: View {
     @State private var filter: Filter = .all
     @State private var message: String?
     @State private var showFixAllConfirm = false
+    @State private var isBusy = false
+    @State private var busyLabel = ""
+    @State private var operationFlag: MXCancellationFlag?
+    @State private var operationGeneration = 0
 
     init(
         title: String,
         initialReport: MXLintReport,
         isProjectScope: Bool,
         onJump: @escaping (MXLintIssue) -> Void,
-        onFix: @escaping (MXLintIssue) -> MXLintReport?,
-        onFixAll: @escaping () -> (
+        onFix: @escaping (MXLintIssue, MXCancellationFlag) async -> MXLintReport?,
+        onFixAll: @escaping (MXCancellationFlag) async -> (
             report: MXLintReport, applied: Int, skipped: Int
         ),
-        onRerun: @escaping () -> MXLintReport
+        onRerun: @escaping (MXCancellationFlag) async -> MXLintReport
     ) {
         self.title = title
         self.isProjectScope = isProjectScope
@@ -101,6 +105,7 @@ struct LintView: View {
                             rerun()
                         }
                         .buttonStyle(.bordered)
+                        .disabled(isBusy)
                     }
                 } else {
                     List {
@@ -178,6 +183,7 @@ struct LintView: View {
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
+                    .disabled(isBusy)
                     .accessibilityLabel(
                         s.t("重新检查", "Run lint again")
                     )
@@ -186,7 +192,7 @@ struct LintView: View {
                     } label: {
                         Image(systemName: "wand.and.stars")
                     }
-                    .disabled(report.fixableCount == 0)
+                    .disabled(report.fixableCount == 0 || isBusy)
                     .accessibilityLabel(
                         s.t(
                             "修复全部可修复项（\(report.fixableCount) 处）",
@@ -220,6 +226,35 @@ struct LintView: View {
                         )
                 )
             }
+        }
+        .overlay {
+            if isBusy {
+                ZStack {
+                    Color.black.opacity(0.12)
+                        .ignoresSafeArea()
+                    VStack(spacing: 10) {
+                        ProgressView()
+                        Text(busyLabel)
+                            .font(.subheadline)
+                        Button(s.t("取消", "Cancel")) {
+                            cancelOperation()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    .padding(18)
+                    .background(
+                        .regularMaterial,
+                        in: RoundedRectangle(
+                            cornerRadius: 14, style: .continuous
+                        )
+                    )
+                }
+                .accessibilityElement(children: .contain)
+            }
+        }
+        .onDisappear {
+            cancelOperation(showMessage: false)
         }
         .presentationDetents([.medium, .large])
     }
@@ -375,6 +410,7 @@ struct LintView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .disabled(isBusy)
                 .accessibilityLabel(
                     s.t(
                         "修复第 \(issue.line) 行的\(issue.rule.title(chinese: true))",
@@ -385,44 +421,91 @@ struct LintView: View {
         }
     }
 
+    private func beginOperation(
+        _ label: String,
+        run: @escaping @MainActor (MXCancellationFlag) async -> Void
+    ) {
+        guard !isBusy else { return }
+        operationFlag?.cancel()
+        operationGeneration &+= 1
+        let generation = operationGeneration
+        let flag = MXCancellationFlag()
+        operationFlag = flag
+        isBusy = true
+        busyLabel = label
+        Task { @MainActor in
+            await run(flag)
+            guard generation == operationGeneration, !flag.isCancelled
+            else { return }
+            isBusy = false
+            busyLabel = ""
+        }
+    }
+
+    private func cancelOperation(showMessage: Bool = true) {
+        operationGeneration &+= 1
+        operationFlag?.cancel()
+        operationFlag = nil
+        isBusy = false
+        busyLabel = ""
+        if showMessage {
+            message = s.t("已取消。", "Cancelled.")
+        }
+    }
+
     private func rerun() {
-        report = onRerun()
-        message = report.isClean
-            ? nil
-            : s.t(
-                "已重新检查，共 \(report.issues.count) 处问题。",
-                "Re-checked: \(report.issues.count) issues."
-            )
+        beginOperation(s.t("正在重新检查…", "Re-checking…")) { flag in
+            let newReport = await onRerun(flag)
+            guard !flag.isCancelled else { return }
+            report = newReport
+            message = newReport.isClean
+                ? nil
+                : s.t(
+                    "已重新检查，共 \(newReport.issues.count) 处问题。",
+                    "Re-checked: \(newReport.issues.count) issues."
+                )
+        }
     }
 
     private func fix(_ issue: MXLintIssue) {
-        guard let newReport = onFix(issue) else {
+        beginOperation(
+            s.t("正在修复并重新检查…", "Fixing and re-checking…")
+        ) { flag in
+            let result = await onFix(issue, flag)
+            guard !flag.isCancelled else { return }
+            guard let newReport = result else {
+                message = s.t(
+                    "这处原文在检查后被改过，已跳过；重新检查后再修。",
+                    "This spot changed since the check and was skipped; run again, then fix."
+                )
+                return
+            }
+            report = newReport
             message = s.t(
-                "这处原文在检查后被改过，已跳过；重新检查后再修。",
-                "This spot changed since the check and was skipped; run again, then fix."
+                "已修复 1 处，剩余 \(newReport.issues.count) 处问题。",
+                "Fixed 1 issue; \(newReport.issues.count) remaining."
             )
-            return
         }
-        report = newReport
-        message = s.t(
-            "已修复 1 处，剩余 \(report.issues.count) 处问题。",
-            "Fixed 1 issue; \(report.issues.count) remaining."
-        )
     }
 
     private func fixAll() {
-        let outcome = onFixAll()
-        report = outcome.report
-        if outcome.skipped > 0 {
-            message = s.t(
-                "已修复 \(outcome.applied) 处，\(outcome.skipped) 处因原文变化或重叠跳过，剩余 \(report.issues.count) 处。",
-                "Fixed \(outcome.applied); \(outcome.skipped) skipped (changed or overlapping); \(report.issues.count) remaining."
-            )
-        } else {
-            message = s.t(
-                "已修复 \(outcome.applied) 处，剩余 \(report.issues.count) 处问题。",
-                "Fixed \(outcome.applied) issues; \(report.issues.count) remaining."
-            )
+        beginOperation(
+            s.t("正在修复全部并重新检查…", "Fixing all and re-checking…")
+        ) { flag in
+            let outcome = await onFixAll(flag)
+            guard !flag.isCancelled else { return }
+            report = outcome.report
+            if outcome.skipped > 0 {
+                message = s.t(
+                    "已修复 \(outcome.applied) 处，\(outcome.skipped) 处因原文变化或重叠跳过，剩余 \(outcome.report.issues.count) 处。",
+                    "Fixed \(outcome.applied); \(outcome.skipped) skipped (changed or overlapping); \(outcome.report.issues.count) remaining."
+                )
+            } else {
+                message = s.t(
+                    "已修复 \(outcome.applied) 处，剩余 \(outcome.report.issues.count) 处问题。",
+                    "Fixed \(outcome.applied) issues; \(outcome.report.issues.count) remaining."
+                )
+            }
         }
     }
 }

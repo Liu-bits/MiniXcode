@@ -2254,6 +2254,19 @@ final class WorkspaceStore: ObservableObject {
             files: fileSnapshots, query: query,
             replacement: replacement, options: options
         )
+        return applyProjectReplace(
+            planned, query: query, replacement: replacement
+        )
+    }
+
+    /// 把后台算好的全项目替换计划写回当前节点并保存。
+    /// 与 replaceInProject 同一落盘口径，供 UI 把纯计算移到后台后调用。
+    @discardableResult
+    func applyProjectReplace(
+        _ planned: ProjectReplaceOutcome,
+        query: String,
+        replacement: String
+    ) -> ProjectReplaceOutcome {
         guard planned.errorMessage == nil else { return planned }
         var applied = ProjectReplaceOutcome()
         for change in planned.changes {
