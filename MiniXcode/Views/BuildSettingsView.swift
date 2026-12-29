@@ -815,13 +815,13 @@ extension BuildSettingsView {
                     "展开口径：文档内赋值优先，其次外部变量"
                         + "（预览里 SRCROOT=.）；$(inherited) 没有"
                         + "下层级提供时展开为空。查不到的变量保留"
-                        + " $(VAR) 原样并在行下标出，不假装展开。"
+                        + " $(VAR) 原样并在行下标出，不做展开。"
                         + "$(VAR:修饰符) 不模拟。",
                     "Expansion: document assignments win, then "
                         + "external variables (SRCROOT=. here); "
                         + "$(inherited) expands to empty without a "
                         + "lower level. Unknown variables stay as "
-                        + "$(VAR) and are flagged, never faked. "
+                        + "$(VAR) and are flagged, left unexpanded. "
                         + "$(VAR:modifier) is not simulated."
                 ),
                 systemImage: "info.circle"

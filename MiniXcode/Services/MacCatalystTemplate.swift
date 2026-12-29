@@ -316,7 +316,7 @@ public enum MacCatalystTemplateFactory {
           为 YES 会派生 `maccatalyst.` 前缀的独立 Bundle ID，
           须另行注册 App ID 与描述文件，一般不需要。
 
-        ## 诚实边界
+        ## 说明
 
         - MiniXcode 只能构建 iOS 版 IPA，不含 Mac 版，
           也不能在本机运行/调试 Mac 版；Mac 版的构建、

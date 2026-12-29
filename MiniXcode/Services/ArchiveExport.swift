@@ -373,7 +373,7 @@ public enum ProductArchiveExporter {
 
             // 来源记录：无 dSYM、签名状态如实写，不冒充官方全套。
             let notes = [
-                "无 dSYM：编译器后端未产出调试符号，归档未放假的 .app.dSYM",
+                "无 dSYM：本次构建未生成调试符号，归档未包含 .app.dSYM",
                 isSigned
                     ? "已签名（构建时签名状态，导出不换分发证书）"
                     : "未签名：导出 IPA 需用侧载工具再签名后才能安装",

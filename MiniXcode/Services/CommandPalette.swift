@@ -650,7 +650,7 @@ public enum MXCommandRegistry {
             detailZH: "导入 Xcode 安装包、提取 SDK、签名材料",
             detailEN: "Import Xcode archive, extract SDK, signing material",
             category: .workspace,
-            keywords: ["slots", "toolchain", "sdk", "槽位", "xip", "aea"],
+            keywords: ["toolchain", "sdk", "工具链", "xip", "aea"],
             systemImage: "shippingbox",
             requirements: [.workspace]),
         cmd(.openBuild, "构建页", "Build",
@@ -998,8 +998,8 @@ public enum MXCommandRegistry {
 
         // MARK: 构建与调试
         cmd(.run, "运行", "Run",
-            detailZH: "保存全部后跑构建流水线（编译器内部库未接入时会如实失败）",
-            detailEN: "Save all, then run the build pipeline",
+            detailZH: "保存全部后跑构建流水线（当前版本暂不支持本机编译出 IPA）",
+            detailEN: "Save all, then run the build pipeline (local IPA builds are not available in this version yet)",
             category: .buildDebug,
             shortcut: MXShortcut([.command], .character("r")),
             keywords: ["run", "yunxing", "构建", "编译"],

@@ -1828,7 +1828,7 @@ final class WorkspaceStore: ObservableObject {
             )
             log(.success, "已添加包依赖 \(dependency.name)"
                 + "（\(dependency.requirement.displayText)）。"
-                + "编译器内部库未接入前只登记，不下载、不链接。")
+                + "当前版本只登记与校验，不下载、不链接。")
             return nil
         } catch {
             log(.error, error.localizedDescription)
@@ -2397,11 +2397,11 @@ final class WorkspaceStore: ObservableObject {
                 + "先在「工具链」页导入 Xcode 安装包并提取。"
         } else if !build.capabilities.canCompileSwift {
             message = "已勾选 \(testRunner.selectedTests.count) 个用例，"
-                + "但编译器内部库未接入（\(build.backendName)："
-                + "\(build.capabilities.detail)），无法在本机编译运行测试。"
+                + "但当前版本暂不支持本机编译运行测试（\(build.backendName)："
+                + "\(build.capabilities.detail)）。"
                 + "可把 Xcode / GitHub Actions 的测试日志粘贴导入看结果。"
         } else {
-            message = "测试执行后端尚未接入，无法在本机运行；"
+            message = "当前版本暂不支持本机运行测试；"
                 + "可粘贴测试日志导入结果。"
         }
         log(.warning, message)

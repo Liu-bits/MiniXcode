@@ -165,8 +165,8 @@ final class BuildAndSettingsTests: XCTestCase {
         let record = try XCTUnwrap(coordinator.lastRecord)
         XCTAssertFalse(record.succeeded)
         XCTAssertTrue(
-            record.failureMessage?.contains("后端未接入") == true,
-            "失败原因应明说后端未接入：\(record.failureMessage ?? "nil")"
+            record.failureMessage?.contains("暂不支持本机编译") == true,
+            "失败原因应说明暂不支持本机编译：\(record.failureMessage ?? "nil")"
         )
         XCTAssertTrue(coordinator.logEntries.contains { $0.stage == "编译中" })
         XCTAssertTrue(coordinator.plainTextLog.contains("swiftc"))
