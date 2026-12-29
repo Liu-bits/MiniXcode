@@ -58,7 +58,7 @@ public enum SigningError: Error, Equatable, LocalizedError {
         switch self {
         case .invalidEmail: return "邮箱格式不正确"
         case .realServiceNotConnected:
-            return "尚未接入 Apple 真服务，无法真正登录或申请证书"
+            return "当前版本不支持 Apple ID 直接登录。请导入证书和描述文件完成签名配置。"
         case .invalidSlotDates: return "到期时间早于签发时间"
         }
     }
