@@ -569,7 +569,7 @@ public enum MXHelpGuide {
                   "Theme: appearance is system/light/dark, editor colors are picked per appearance in Editor Themes (see that article), and Liquid Glass (real glass on iOS 26+, material fallback below) follows the appearance."),
                 b("界面语言：跟随系统/简体中文/English。构建、设置、帮助等新页面与日期数字格式即时切换，系统语言包重启后按此选择；部分旧页面文案仍为中文，完整英文界面仍在逐步补充。",
                   "Language: system/Simplified Chinese/English. New screens (Build, Settings, Help) and date/number formats switch immediately; the system language pack follows after relaunch. Some older screens are still Chinese-only while full localization continues."),
-                b("编辑器字号 11–20pt，行高随字号等比缩放，行号与断点槽保持对齐；实际字号还会叠加系统动态字体（封顶约 2.2 倍）。",
+                b("编辑器字号 11–20pt，行高随字号等比缩放，行号与断点标记保持对齐；实际字号还会叠加系统动态字体（封顶约 2.2 倍）。",
                   "Editor font 11–20pt with line height scaling in proportion so line numbers and the breakpoint gutter stay aligned; system Dynamic Type stacks on top (capped ~2.2×)."),
                 p("恢复默认只重置主题、语言与字号，不动项目与构建产物，也不会让首次引导重新弹出——想重看引导在设置「帮助与引导」里点「重看首次引导」。",
                   "Resetting defaults only resets theme, language and font size — projects and artifacts are untouched, and onboarding won't reappear on its own. To see it again, use \"Replay onboarding\" under Help & Onboarding in Settings."),
