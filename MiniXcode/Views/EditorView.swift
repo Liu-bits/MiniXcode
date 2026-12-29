@@ -155,6 +155,9 @@ struct EditorView: View {
     /// 无折叠时用防抖后的折叠区域：打字过程中不逐键做整文件遮罩扫描，
     /// 停顿约 150ms 后再刷新行号槽箭头。
     @State private var deferredFoldRegions: [EditorAssist.FoldRegion] = []
+    @State private var isLintingFile = false
+    @State private var lintFileFlag: MXCancellationFlag?
+    @State private var lintFileGeneration = 0
 
     enum PreviewMode {
         case editor, split, preview
@@ -277,6 +280,27 @@ struct EditorView: View {
                 editorToolButtons
             }
         }
+        .overlay(alignment: .bottom) {
+            if isLintingFile {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(settings.strings.t(
+                        "正在检查当前文件…", "Checking current file…"
+                    ))
+                        .font(.caption)
+                    Button(settings.strings.t("取消", "Cancel")) {
+                        cancelLintFile()
+                    }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .mxGlassCapsule()
+                .padding(.bottom, 12)
+            }
+        }
         .background {
             // 自身弹层（重命名/提取/快速帮助等）打开时不响应，
             // Esc 留给关闭弹层，不在后面误关补全。
@@ -328,6 +352,7 @@ struct EditorView: View {
             snippetDraftBody = nil
             showLint = false
             lintReport = nil
+            cancelLintFile()
             extractPlan = nil
             extractSelection = nil
             // 折叠头行号是上一个文件的，带过去会误折新文件的块。
@@ -432,14 +457,14 @@ struct EditorView: View {
                         revealLine(issue.line)
                         selectSourceRange(issue.range)
                     },
-                    onFix: { issue in
-                        fixLintIssue(issue)
+                    onFix: { issue, flag in
+                        await fixLintIssueAsync(issue, flag: flag)
                     },
-                    onFixAll: {
-                        fixAllLintIssues()
+                    onFixAll: { flag in
+                        await fixAllLintIssuesAsync(flag: flag)
                     },
-                    onRerun: {
-                        runLint()
+                    onRerun: { flag in
+                        await runLintAsync(flag: flag)
                     }
                 )
             }
@@ -1000,44 +1025,88 @@ struct EditorView: View {
             docMessage = "Lint 检查只对 Swift 文件可用。"
             return
         }
+        guard !isLintingFile else { return }
         if previewMode == .preview {
             previewMode = .editor
         }
-        lintReport = runLint()
-        showLint = true
+        lintFileFlag?.cancel()
+        lintFileGeneration &+= 1
+        let generation = lintFileGeneration
+        let base = settings.lintConfiguration
+        let files = projectFiles
+        let content = file.content
+        let path = file.relativePath
+        let flag = MXCancellationFlag()
+        lintFileFlag = flag
+        isLintingFile = true
+        Task { @MainActor in
+            let report = await Task.detached(priority: .userInitiated) {
+                let resolved = MXCodeLinter.configuration(
+                    base: base, projectFiles: files
+                )
+                var scanned = MXCodeLinter.lint(
+                    text: content,
+                    filePath: path,
+                    configuration: resolved.configuration
+                )
+                scanned.usedSwiftLintConfig = resolved.usedYAML
+                return scanned
+            }.value
+            guard generation == lintFileGeneration,
+                  !flag.isCancelled else { return }
+            isLintingFile = false
+            lintReport = report
+            showLint = true
+        }
     }
 
-    private func runLint() -> MXLintReport {
-        let resolved = MXCodeLinter.configuration(
-            base: settings.lintConfiguration,
-            projectFiles: projectFiles
-        )
-        var report = MXCodeLinter.lint(
-            text: file.content,
-            filePath: file.relativePath,
-            configuration: resolved.configuration
-        )
-        report.usedSwiftLintConfig = resolved.usedYAML
+    private func cancelLintFile() {
+        lintFileGeneration &+= 1
+        lintFileFlag?.cancel()
+        lintFileFlag = nil
+        isLintingFile = false
+    }
+
+    /// 结果页里的重新检查/修复后重查放到后台，主线程只收结果。
+    @MainActor
+    private func runLintAsync(flag: MXCancellationFlag) async -> MXLintReport {
+        let base = settings.lintConfiguration
+        let files = projectFiles
+        let content = file.content
+        let path = file.relativePath
+        let report = await Task.detached(priority: .userInitiated) {
+            let resolved = MXCodeLinter.configuration(
+                base: base, projectFiles: files
+            )
+            var scanned = MXCodeLinter.lint(
+                text: content,
+                filePath: path,
+                configuration: resolved.configuration
+            )
+            scanned.usedSwiftLintConfig = resolved.usedYAML
+            return scanned
+        }.value
+        guard !flag.isCancelled else { return report }
         lintReport = report
         return report
     }
 
-    /// 修复单条：原文对不上（检查后改过）返回 nil，
-    /// 结果页如实提示跳过，不按旧偏移乱改。
-    private func fixLintIssue(
-        _ issue: MXLintIssue
-    ) -> MXLintReport? {
+    @MainActor
+    private func fixLintIssueAsync(
+        _ issue: MXLintIssue, flag: MXCancellationFlag
+    ) async -> MXLintReport? {
         let outcome = MXCodeLinter.applyFixes(
             issues: [issue], to: file.content
         )
         guard outcome.appliedIssueCount == 1 else { return nil }
         applyLintText(outcome.text)
-        return runLint()
+        return await runLintAsync(flag: flag)
     }
 
-    private func fixAllLintIssues() -> (
-        report: MXLintReport, applied: Int, skipped: Int
-    ) {
+    @MainActor
+    private func fixAllLintIssuesAsync(
+        flag: MXCancellationFlag
+    ) async -> (report: MXLintReport, applied: Int, skipped: Int) {
         let issues = lintReport?.issues ?? []
         let outcome = MXCodeLinter.applyFixes(
             issues: issues, to: file.content
@@ -1045,11 +1114,8 @@ struct EditorView: View {
         if outcome.appliedIssueCount > 0 {
             applyLintText(outcome.text)
         }
-        return (
-            runLint(),
-            outcome.appliedIssueCount,
-            outcome.skippedIssueCount
-        )
+        let report = await runLintAsync(flag: flag)
+        return (report, outcome.appliedIssueCount, outcome.skippedIssueCount)
     }
 
     /// Lint 修复只改编辑缓冲（与格式化一致，不自动保存）；

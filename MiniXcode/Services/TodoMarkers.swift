@@ -74,10 +74,16 @@ struct CodeMarkerFileGroup: Equatable, Identifiable {
 enum TodoMarkers {
 
     /// 扫全部文件，按路径 → 行 → 偏移排序。
-    static func scan(files: [ProjectFileSnapshot]) -> [CodeMarker] {
-        files
-            .sorted(by: { $0.path < $1.path })
-            .flatMap { scan(path: $0.path, content: $0.content) }
+    static func scan(
+        files: [ProjectFileSnapshot],
+        shouldCancel: () -> Bool = { false }
+    ) -> [CodeMarker] {
+        var result: [CodeMarker] = []
+        for file in files.sorted(by: { $0.path < $1.path }) {
+            if shouldCancel() { break }
+            result.append(contentsOf: scan(path: file.path, content: file.content))
+        }
+        return result
     }
 
     static func scan(path: String, content: String) -> [CodeMarker] {

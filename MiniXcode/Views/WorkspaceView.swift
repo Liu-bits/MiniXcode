@@ -73,6 +73,9 @@ struct WorkspaceView: View {
     /// 全项目 Lint 结果页 + 最新报告（修复/重查后同步）。
     @State private var showLintProject = false
     @State private var lintProjectReport: MXLintReport?
+    @State private var isLintingProject = false
+    @State private var lintProjectFlag: MXCancellationFlag?
+    @State private var lintProjectGeneration = 0
     @State private var showQuickOpen = false
     /// 文件模板库弹层（⌘N / 命令面板；文件树 + 菜单
     /// 另有一份同页弹层，各自独立呈现）。
@@ -149,6 +152,27 @@ struct WorkspaceView: View {
             // 弹层打开时不响应根级快捷键，避免在 Git/设置页
             // 按 ⌘R 在弹层后面启动构建、Esc 双重触发。
             if !anySheetPresented { workspaceKeyboardShortcuts }
+        }
+        .overlay(alignment: .bottom) {
+            if isLintingProject {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(settings.strings.t(
+                        "正在检查项目…", "Checking project…"
+                    ))
+                        .font(.caption)
+                    Button(settings.strings.t("取消", "Cancel")) {
+                        cancelLintProject()
+                    }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .mxGlassCapsule()
+                .padding(.bottom, 16)
+            }
         }
         .sheet(isPresented: $showSlots) {
             SlotsView(store: store)
@@ -263,14 +287,14 @@ struct WorkspaceView: View {
                                 "文件 \(issue.filePath) 已不在项目中。"
                         }
                     },
-                    onFix: { issue in
-                        fixLintProjectIssue(issue)
+                    onFix: { issue, flag in
+                        await fixLintProjectIssueAsync(issue, flag: flag)
                     },
-                    onFixAll: {
-                        fixAllLintProjectIssues()
+                    onFixAll: { flag in
+                        await fixAllLintProjectIssuesAsync(flag: flag)
                     },
-                    onRerun: {
-                        runLintProject()
+                    onRerun: { flag in
+                        await runLintProjectAsync(flag: flag)
                     }
                 )
             }
@@ -1254,8 +1278,7 @@ struct WorkspaceView: View {
             projectSearchTab = 1
             showProjectSearch = true
         case .lintProject:
-            lintProjectReport = runLintProject()
-            showLintProject = true
+            startLintProject()
         case .fileOutline:
             openActiveOutline()
         case .run:
@@ -1355,20 +1378,66 @@ struct WorkspaceView: View {
 
     // MARK: - 全项目 Lint
 
-    private func runLintProject() -> MXLintReport {
-        let report = MXCodeLinter.lintProject(
-            files: store.fileSnapshots,
-            configuration: settings.lintConfiguration
-        )
+    /// 命令面板触发全项目检查：后台扫描，底部显示忙碌条与取消。
+    private func startLintProject() {
+        guard !isLintingProject else { return }
+        lintProjectFlag?.cancel()
+        lintProjectGeneration &+= 1
+        let generation = lintProjectGeneration
+        let files = store.fileSnapshots
+        let config = settings.lintConfiguration
+        let flag = MXCancellationFlag()
+        lintProjectFlag = flag
+        isLintingProject = true
+        store.log(.info, "正在检查项目…")
+        Task { @MainActor in
+            let report = await Task.detached(priority: .userInitiated) {
+                MXCodeLinter.lintProject(
+                    files: files, configuration: config,
+                    shouldCancel: { flag.isCancelled }
+                )
+            }.value
+            guard generation == lintProjectGeneration,
+                  !flag.isCancelled else { return }
+            isLintingProject = false
+            lintProjectReport = report
+            store.log(.info, "项目检查完成：\(report.issues.count) 处问题。")
+            showLintProject = true
+        }
+    }
+
+    private func cancelLintProject() {
+        lintProjectGeneration &+= 1
+        lintProjectFlag?.cancel()
+        lintProjectFlag = nil
+        isLintingProject = false
+        store.log(.info, "已取消项目检查。")
+    }
+
+    /// 结果页里的重查/修复后重查：扫描放后台，回主线程更新报告。
+    @MainActor
+    private func runLintProjectAsync(
+        flag: MXCancellationFlag
+    ) async -> MXLintReport {
+        let files = store.fileSnapshots
+        let config = settings.lintConfiguration
+        let report = await Task.detached(priority: .userInitiated) {
+            MXCodeLinter.lintProject(
+                files: files, configuration: config,
+                shouldCancel: { flag.isCancelled }
+            )
+        }.value
+        guard !flag.isCancelled else { return report }
         lintProjectReport = report
         return report
     }
 
     /// 修复单条并保存该文件（与全项目替换同口径）；
     /// 文件已删或原文已变返回 nil，结果页如实提示。
-    private func fixLintProjectIssue(
-        _ issue: MXLintIssue
-    ) -> MXLintReport? {
+    @MainActor
+    private func fixLintProjectIssueAsync(
+        _ issue: MXLintIssue, flag: MXCancellationFlag
+    ) async -> MXLintReport? {
         guard let node = store.allFiles.first(where: {
             $0.relativePath == issue.filePath
         }) else { return nil }
@@ -1378,14 +1447,15 @@ struct WorkspaceView: View {
         guard outcome.appliedIssueCount == 1 else { return nil }
         node.content = outcome.text
         store.save(node)
-        return runLintProject()
+        return await runLintProjectAsync(flag: flag)
     }
 
     /// 修复全部：按文件分组应用，改过的文件逐个保存；
     /// 原文变化/重叠跳过并计数，不假装全修好。
-    private func fixAllLintProjectIssues() -> (
-        report: MXLintReport, applied: Int, skipped: Int
-    ) {
+    @MainActor
+    private func fixAllLintProjectIssuesAsync(
+        flag: MXCancellationFlag
+    ) async -> (report: MXLintReport, applied: Int, skipped: Int) {
         let issues = lintProjectReport?.issues ?? []
         var applied = 0
         var skipped = 0
@@ -1407,7 +1477,8 @@ struct WorkspaceView: View {
                 store.save(node)
             }
         }
-        return (runLintProject(), applied, skipped)
+        let report = await runLintProjectAsync(flag: flag)
+        return (report, applied, skipped)
     }
 
     private func closeActiveTab() {
