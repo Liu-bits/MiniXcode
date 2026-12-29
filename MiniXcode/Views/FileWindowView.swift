@@ -212,6 +212,10 @@ struct FileWindowView: View {
             && MXCodeFormatter.supports(
                 fileExtension: node?.fileExtension ?? ""
             )
+        context.supportsLineComments = isEditableTextFile
+            && MXSourceLanguage.supportsLineComments(
+                fileExtension: node?.fileExtension ?? ""
+            )
         context.isCurrentFileDirty = node?.isDirty == true
         context.hasAnyDirtyFile = store.allFiles.contains { $0.isDirty }
         context.isBuildActive = store.buildState.isActive
@@ -292,7 +296,7 @@ struct FileWindowView: View {
             break
         case .findInFile, .findNext, .findPrevious,
              .goToLine, .goToDefinition, .quickHelp,
-             .addDocComment, .formatDocument, .formatSelection,
+             .addDocComment, .toggleLineComment, .formatDocument, .formatSelection,
              .lintCurrentFile,
              .renameSymbol, .extractMethod,
              .extractHints, .showCompletion, .dismissCompletion,

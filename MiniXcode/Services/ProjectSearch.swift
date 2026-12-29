@@ -1,5 +1,24 @@
 import Foundation
 
+/// 跨 Task 的协作式取消标记：后台纯计算循环定期检查它，
+/// 主线程取消后后台能尽快停下，旧结果也不会写回界面。
+final class MXCancellationFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
+    }
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+}
+
 // MARK: - 全项目搜索/替换（纯逻辑，UI 在 ProjectSearchView）
 //
 // 对应 Xcode Find Navigator（⌘⇧F）：跨全部文件查找、按文件分组、
@@ -99,7 +118,8 @@ enum ProjectSearch {
     static func search(
         files: [ProjectFileSnapshot],
         query: String,
-        options: ProjectSearchOptions
+        options: ProjectSearchOptions,
+        shouldCancel: () -> Bool = { false }
     ) -> ProjectSearchOutcome {
         var outcome = ProjectSearchOutcome()
         guard !query.isEmpty else { return outcome }
@@ -111,6 +131,7 @@ enum ProjectSearch {
             return outcome
         }
         for file in files.sorted(by: { $0.path < $1.path }) {
+            if shouldCancel() { return outcome }
             guard pathMatchesInclude(file.path, pattern: options.includePattern)
             else {
                 outcome.filteredFileCount += 1
@@ -148,7 +169,8 @@ enum ProjectSearch {
     static func countMatches(
         files: [ProjectFileSnapshot],
         query: String,
-        options: ProjectSearchOptions
+        options: ProjectSearchOptions,
+        shouldCancel: () -> Bool = { false }
     ) -> (matches: Int, files: Int, errorMessage: String?) {
         guard !query.isEmpty else { return (0, 0, nil) }
         switch compile(query: query, options: options) {
@@ -160,6 +182,7 @@ enum ProjectSearch {
             for file in files
             where pathMatchesInclude(file.path, pattern: options.includePattern)
                 && !file.content.contains("\0") {
+                if shouldCancel() { break }
                 let count = checkingMatches(regex: regex, in: file.content).count
                 if count > 0 {
                     total += count
@@ -178,7 +201,8 @@ enum ProjectSearch {
         files: [ProjectFileSnapshot],
         query: String,
         replacement: String,
-        options: ProjectSearchOptions
+        options: ProjectSearchOptions,
+        shouldCancel: () -> Bool = { false }
     ) -> ProjectReplaceOutcome {
         var outcome = ProjectReplaceOutcome()
         guard !query.isEmpty else { return outcome }
@@ -190,8 +214,9 @@ enum ProjectSearch {
             return outcome
         }
         for file in files.sorted(by: { $0.path < $1.path })
-        where pathMatchesInclude(file.path, pattern: options.includePattern)
-            && !file.content.contains("\0") {
+            where pathMatchesInclude(file.path, pattern: options.includePattern)
+                && !file.content.contains("\0") {
+            if shouldCancel() { return outcome }
             let found = checkingMatches(regex: regex, in: file.content)
             guard !found.isEmpty else { continue }
             outcome.changes.append(ProjectReplaceFileChange(

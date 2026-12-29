@@ -73,6 +73,9 @@ struct WorkspaceView: View {
     /// 全项目 Lint 结果页 + 最新报告（修复/重查后同步）。
     @State private var showLintProject = false
     @State private var lintProjectReport: MXLintReport?
+    @State private var isLintingProject = false
+    @State private var lintProjectFlag: MXCancellationFlag?
+    @State private var lintProjectGeneration = 0
     @State private var showQuickOpen = false
     /// 文件模板库弹层（⌘N / 命令面板；文件树 + 菜单
     /// 另有一份同页弹层，各自独立呈现）。
@@ -149,6 +152,27 @@ struct WorkspaceView: View {
             // 弹层打开时不响应根级快捷键，避免在 Git/设置页
             // 按 ⌘R 在弹层后面启动构建、Esc 双重触发。
             if !anySheetPresented { workspaceKeyboardShortcuts }
+        }
+        .overlay(alignment: .bottom) {
+            if isLintingProject {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(settings.strings.t(
+                        "正在检查项目…", "Checking project…"
+                    ))
+                        .font(.caption)
+                    Button(settings.strings.t("取消", "Cancel")) {
+                        cancelLintProject()
+                    }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .mxGlassCapsule()
+                .padding(.bottom, 16)
+            }
         }
         .sheet(isPresented: $showSlots) {
             SlotsView(store: store)
@@ -263,14 +287,14 @@ struct WorkspaceView: View {
                                 "文件 \(issue.filePath) 已不在项目中。"
                         }
                     },
-                    onFix: { issue in
-                        fixLintProjectIssue(issue)
+                    onFix: { issue, flag in
+                        await fixLintProjectIssueAsync(issue, flag: flag)
                     },
-                    onFixAll: {
-                        fixAllLintProjectIssues()
+                    onFixAll: { flag in
+                        await fixAllLintProjectIssuesAsync(flag: flag)
                     },
-                    onRerun: {
-                        runLintProject()
+                    onRerun: { flag in
+                        await runLintProjectAsync(flag: flag)
                     }
                 )
             }
@@ -449,7 +473,9 @@ struct WorkspaceView: View {
             store.importSigningMaterial(url: url)
             showSlots = true
         default:
-            store.log(.warning, "不支持打开 .\(ext.isEmpty ? "未知" : ext) 文件。")
+            let message = "不支持打开 .\(ext.isEmpty ? "未知" : ext) 文件。"
+            store.lastError = message
+            store.log(.warning, message)
         }
     }
 
@@ -1102,6 +1128,10 @@ struct WorkspaceView: View {
             && MXCodeFormatter.supports(
                 fileExtension: file?.fileExtension ?? ""
             )
+        context.supportsLineComments = context.hasEditableFile
+            && MXSourceLanguage.supportsLineComments(
+                fileExtension: file?.fileExtension ?? ""
+            )
         context.isCurrentFileDirty = file?.isDirty == true
         context.hasAnyDirtyFile = store.allFiles.contains { $0.isDirty }
         context.isBuildActive = store.buildState.isActive
@@ -1248,8 +1278,7 @@ struct WorkspaceView: View {
             projectSearchTab = 1
             showProjectSearch = true
         case .lintProject:
-            lintProjectReport = runLintProject()
-            showLintProject = true
+            startLintProject()
         case .fileOutline:
             openActiveOutline()
         case .run:
@@ -1306,7 +1335,7 @@ struct WorkspaceView: View {
             }
         case .findInFile, .findNext, .findPrevious,
              .goToLine, .goToDefinition, .quickHelp,
-             .addDocComment, .formatDocument, .formatSelection,
+             .addDocComment, .toggleLineComment, .formatDocument, .formatSelection,
              .lintCurrentFile,
              .renameSymbol, .extractMethod,
              .extractHints, .showCompletion, .dismissCompletion,
@@ -1349,20 +1378,66 @@ struct WorkspaceView: View {
 
     // MARK: - 全项目 Lint
 
-    private func runLintProject() -> MXLintReport {
-        let report = MXCodeLinter.lintProject(
-            files: store.fileSnapshots,
-            configuration: settings.lintConfiguration
-        )
+    /// 命令面板触发全项目检查：后台扫描，底部显示忙碌条与取消。
+    private func startLintProject() {
+        guard !isLintingProject else { return }
+        lintProjectFlag?.cancel()
+        lintProjectGeneration &+= 1
+        let generation = lintProjectGeneration
+        let files = store.fileSnapshots
+        let config = settings.lintConfiguration
+        let flag = MXCancellationFlag()
+        lintProjectFlag = flag
+        isLintingProject = true
+        store.log(.info, "正在检查项目…")
+        Task { @MainActor in
+            let report = await Task.detached(priority: .userInitiated) {
+                MXCodeLinter.lintProject(
+                    files: files, configuration: config,
+                    shouldCancel: { flag.isCancelled }
+                )
+            }.value
+            guard generation == lintProjectGeneration,
+                  !flag.isCancelled else { return }
+            isLintingProject = false
+            lintProjectReport = report
+            store.log(.info, "项目检查完成：\(report.issues.count) 处问题。")
+            showLintProject = true
+        }
+    }
+
+    private func cancelLintProject() {
+        lintProjectGeneration &+= 1
+        lintProjectFlag?.cancel()
+        lintProjectFlag = nil
+        isLintingProject = false
+        store.log(.info, "已取消项目检查。")
+    }
+
+    /// 结果页里的重查/修复后重查：扫描放后台，回主线程更新报告。
+    @MainActor
+    private func runLintProjectAsync(
+        flag: MXCancellationFlag
+    ) async -> MXLintReport {
+        let files = store.fileSnapshots
+        let config = settings.lintConfiguration
+        let report = await Task.detached(priority: .userInitiated) {
+            MXCodeLinter.lintProject(
+                files: files, configuration: config,
+                shouldCancel: { flag.isCancelled }
+            )
+        }.value
+        guard !flag.isCancelled else { return report }
         lintProjectReport = report
         return report
     }
 
     /// 修复单条并保存该文件（与全项目替换同口径）；
     /// 文件已删或原文已变返回 nil，结果页如实提示。
-    private func fixLintProjectIssue(
-        _ issue: MXLintIssue
-    ) -> MXLintReport? {
+    @MainActor
+    private func fixLintProjectIssueAsync(
+        _ issue: MXLintIssue, flag: MXCancellationFlag
+    ) async -> MXLintReport? {
         guard let node = store.allFiles.first(where: {
             $0.relativePath == issue.filePath
         }) else { return nil }
@@ -1372,14 +1447,15 @@ struct WorkspaceView: View {
         guard outcome.appliedIssueCount == 1 else { return nil }
         node.content = outcome.text
         store.save(node)
-        return runLintProject()
+        return await runLintProjectAsync(flag: flag)
     }
 
     /// 修复全部：按文件分组应用，改过的文件逐个保存；
     /// 原文变化/重叠跳过并计数，不假装全修好。
-    private func fixAllLintProjectIssues() -> (
-        report: MXLintReport, applied: Int, skipped: Int
-    ) {
+    @MainActor
+    private func fixAllLintProjectIssuesAsync(
+        flag: MXCancellationFlag
+    ) async -> (report: MXLintReport, applied: Int, skipped: Int) {
         let issues = lintProjectReport?.issues ?? []
         var applied = 0
         var skipped = 0
@@ -1401,7 +1477,8 @@ struct WorkspaceView: View {
                 store.save(node)
             }
         }
-        return (runLintProject(), applied, skipped)
+        let report = await runLintProjectAsync(flag: flag)
+        return (report, applied, skipped)
     }
 
     private func closeActiveTab() {
@@ -1767,7 +1844,7 @@ struct WorkspaceView: View {
             } label: {
                 Image(systemName: "stop.fill")
             }
-            .disabled(!store.buildState.isActive)
+            .disabled(!store.buildState.isActive && !store.debugger.state.isActive)
             .accessibilityLabel("停止")
 
             Menu {
@@ -1981,7 +2058,7 @@ private struct WorkspaceMoreActionsView: View {
                     } label: {
                         Label("停止", systemImage: "stop.fill")
                     }
-                    .disabled(!store.buildState.isActive)
+                    .disabled(!store.buildState.isActive && !store.debugger.state.isActive)
                     Button {
                         perform(onBuild)
                     } label: {
@@ -2130,6 +2207,7 @@ struct InspectorView: View {
     /// 打开工具链/签名材料导入页。
     var onOpenSlots: () -> Void = {}
     @State private var tab = 0
+    @State private var buildNotice: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -2160,6 +2238,17 @@ struct InspectorView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .background(MXTheme.sidebarBackground)
+        .alert(
+            "提示",
+            isPresented: Binding(
+                get: { buildNotice != nil },
+                set: { if !$0 { buildNotice = nil } }
+            )
+        ) {
+            Button("好", role: .cancel) { buildNotice = nil }
+        } message: {
+            Text(buildNotice ?? "")
+        }
     }
 
     private var fileInspector: some View {
@@ -2170,15 +2259,26 @@ struct InspectorView: View {
                     LabeledContent("路径", value: file.relativePath.isEmpty ? "项目根" : file.relativePath)
                     LabeledContent("类型", value: file.isFolder ? "文件夹" : (file.fileExtension.isEmpty ? "文件" : ".\(file.fileExtension)"))
                     if !file.isFolder {
-                        LabeledContent("行数", value: "\(file.content.components(separatedBy: "\n").count)")
+                        LabeledContent("行数", value: "\(EditorSearch.lineCount(in: file.content))")
                         LabeledContent("断点", value: "\(store.breakpointLines(for: file).count) 个")
                         LabeledContent("状态", value: file.isDirty ? "未保存" : "已保存")
                     }
                 }
             } else {
                 Section {
-                    Text("未选择文件")
-                        .foregroundStyle(.secondary)
+                    VStack(spacing: 6) {
+                        Image(systemName: "doc.text")
+                            .font(.title2)
+                            .foregroundStyle(.tertiary)
+                        Text("未选择文件")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Text("在文件树中选择文件查看信息")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
                 }
             }
             if let project = store.currentProject {
@@ -2405,10 +2505,21 @@ struct InspectorView: View {
                 LabeledContent("IPA 产物", value: "\(store.build.artifacts.count) 个")
                 LabeledContent("Archive 归档", value: "\(store.build.archives.count) 个")
                 LabeledContent("运行目标", value: store.destination)
-                LabeledContent("后端", value: store.build.backendName)
+                LabeledContent(
+                    "本机构建",
+                    value: store.build.capabilities.canCompileSwift
+                        ? "支持" : "暂不支持"
+                )
                 Text(store.build.capabilities.detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if let project = store.currentProject,
+                   BuildCoordinator.containsCFamilySources(in: project) {
+                    Text(BuildCoordinator.cFamilyBuildUnsupportedMessage)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 // ViewBuilder 直接子视图上限 10：按钮收进 Group，
                 // Section 子视图 11 -> 8，避免 buildBlock 无匹配重载。
                 Group {
@@ -2418,14 +2529,21 @@ struct InspectorView: View {
                         Label("打开构建页（诊断 / 日志 / 导出）", systemImage: "hammer")
                     }
                     Button {
-                        store.run()
+                        if !store.run(), let message = store.lastError {
+                            store.lastError = nil
+                            buildNotice = message
+                        }
                     } label: {
                         Label("立即构建", systemImage: "play.fill")
                     }
                     .disabled(store.build.isBuilding || store.currentProject == nil)
                     Button {
-                        store.archive()
-                        onOpenBuild()
+                        if store.archive() {
+                            onOpenBuild()
+                        } else if let message = store.lastError {
+                            store.lastError = nil
+                            buildNotice = message
+                        }
                     } label: {
                         Label("Archive 归档…", systemImage: "archivebox")
                     }

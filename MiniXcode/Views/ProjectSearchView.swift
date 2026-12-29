@@ -30,6 +30,18 @@ struct ProjectSearchView: View {
     @State private var markers: [CodeMarker] = []
     @State private var markerKind: CodeMarkerKind?
     @State private var markerQuery = ""
+    // 后台任务：取消标记 + 代数令牌，旧结果回来时直接丢弃。
+    @State private var searchFlag: MXCancellationFlag?
+    @State private var searchGeneration = 0
+    @State private var isSearching = false
+    @State private var markersFlag: MXCancellationFlag?
+    @State private var markersGeneration = 0
+    @State private var isScanningMarkers = false
+    @State private var replaceCountFlag: MXCancellationFlag?
+    @State private var replaceFlag: MXCancellationFlag?
+    @State private var actionGeneration = 0
+    @State private var isCountingReplace = false
+    @State private var isReplacing = false
 
     init(
         store: WorkspaceStore,
@@ -86,6 +98,7 @@ struct ProjectSearchView: View {
             }
             .onAppear { refreshMarkers() }
         }
+        .onDisappear { cancelPendingWork() }
         .presentationDetents([.medium, .large])
     }
 
@@ -99,23 +112,7 @@ struct ProjectSearchView: View {
         }
         .task(id: searchKey) {
             // 输入防抖 250ms；文件被替换/编辑后指纹变化也会重搜。
-            guard !query.isEmpty else {
-                outcome = ProjectSearchOutcome()
-                return
-            }
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            guard !Task.isCancelled else { return }
-            // 全项目正则搜索放到后台线程，大项目输入时不卡主线程。
-            let files = store.fileSnapshots
-            let query = self.query
-            let options = self.options
-            let result = await Task.detached(priority: .userInitiated) {
-                ProjectSearch.search(
-                    files: files, query: query, options: options
-                )
-            }.value
-            guard !Task.isCancelled else { return }
-            outcome = result
+            scheduleSearch(debounce: true)
         }
         .confirmationDialog(
             replaceConfirmTitle,
@@ -183,15 +180,28 @@ struct ProjectSearchView: View {
                 Button {
                     requestReplaceAll()
                 } label: {
-                    Label(
-                        s.t("全部替换", "Replace All"),
-                        systemImage: "arrow.2.squarepath"
-                    )
-                    .font(.caption.weight(.semibold))
+                    HStack(spacing: 5) {
+                        if isCountingReplace || isReplacing {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.2.squarepath")
+                        }
+                        Text(
+                            isReplacing
+                                ? s.t("替换中…", "Replacing…")
+                                : (isCountingReplace
+                                    ? s.t("统计中…", "Counting…")
+                                    : s.t("全部替换", "Replace All"))
+                        )
+                        .font(.caption.weight(.semibold))
+                    }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .disabled(query.isEmpty || outcome.errorMessage != nil)
+                .disabled(
+                    query.isEmpty || outcome.errorMessage != nil
+                        || isCountingReplace || isReplacing
+                )
             }
             fieldRow(
                 icon: "line.3.horizontal.decrease.circle",
@@ -201,7 +211,24 @@ struct ProjectSearchView: View {
                 ),
                 text: $includePattern
             )
-            if let error = outcome.errorMessage {
+            if isReplacing || isCountingReplace {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    statusLine(
+                        isReplacing
+                            ? s.t("正在替换并保存…", "Replacing and saving…")
+                            : s.t("正在统计匹配…", "Counting matches…"),
+                        color: .secondary
+                    )
+                    Button(s.t("取消", "Cancel")) {
+                        cancelReplaceAction()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            } else if isSearching {
+                busyStatus("正在搜索…", "Searching…")
+            } else if let error = outcome.errorMessage {
                 statusLine(error, color: .red)
             } else if let message {
                 statusLine(message, color: MXTheme.accent)
@@ -237,6 +264,13 @@ struct ProjectSearchView: View {
             .font(.caption)
             .foregroundStyle(color)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func busyStatus(_ zh: String, _ en: String) -> some View {
+        HStack(spacing: 6) {
+            ProgressView().controlSize(.small)
+            statusLine(s.t(zh, en), color: .secondary)
+        }
     }
 
     private func fieldRow(
@@ -387,6 +421,7 @@ struct ProjectSearchView: View {
                     .foregroundStyle(MXTheme.accent)
             }
             .buttonStyle(.plain)
+            .disabled(isReplacing || isCountingReplace)
             .accessibilityLabel("只替换这一处")
         }
     }
@@ -418,53 +453,135 @@ struct ProjectSearchView: View {
 
     // MARK: 搜索动作
 
-    private func runSearch() {
-        outcome = ProjectSearch.search(
-            files: store.fileSnapshots, query: query, options: options
-        )
+    /// 防抖或立即在后台重搜；新请求取消旧请求，旧结果按代数丢弃。
+    private func scheduleSearch(debounce: Bool) {
+        // 查询/选项/文件变了，旧的“全部替换”计数与确认框都作废。
+        if isCountingReplace {
+            replaceCountFlag?.cancel()
+            replaceCountFlag = nil
+            actionGeneration &+= 1
+            isCountingReplace = false
+        }
+        pendingReplace = nil
+        searchFlag?.cancel()
+        searchGeneration &+= 1
+        let generation = searchGeneration
+        let query = self.query
+        guard !query.isEmpty else {
+            outcome = ProjectSearchOutcome()
+            isSearching = false
+            return
+        }
+        let files = store.fileSnapshots
+        let options = self.options
+        let flag = MXCancellationFlag()
+        searchFlag = flag
+        isSearching = true
+        Task { @MainActor in
+            if debounce {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard generation == searchGeneration,
+                      !flag.isCancelled else { return }
+            }
+            let result = await Task.detached(priority: .userInitiated) {
+                ProjectSearch.search(
+                    files: files, query: query, options: options,
+                    shouldCancel: { flag.isCancelled }
+                )
+            }.value
+            guard generation == searchGeneration,
+                  !flag.isCancelled else { return }
+            outcome = result
+            isSearching = false
+        }
     }
 
     private func requestReplaceAll() {
-        let count = ProjectSearch.countMatches(
-            files: store.fileSnapshots, query: query, options: options
-        )
-        if let error = count.errorMessage {
-            message = error
-            return
+        guard !isCountingReplace, !isReplacing else { return }
+        replaceCountFlag?.cancel()
+        replaceFlag?.cancel()
+        actionGeneration &+= 1
+        let generation = actionGeneration
+        let files = store.fileSnapshots
+        let query = self.query
+        let options = self.options
+        let flag = MXCancellationFlag()
+        replaceCountFlag = flag
+        isCountingReplace = true
+        Task { @MainActor in
+            let count = await Task.detached(priority: .userInitiated) {
+                ProjectSearch.countMatches(
+                    files: files, query: query, options: options,
+                    shouldCancel: { flag.isCancelled }
+                )
+            }.value
+            guard generation == actionGeneration,
+                  !flag.isCancelled else { return }
+            isCountingReplace = false
+            if let error = count.errorMessage {
+                message = error
+                return
+            }
+            guard count.matches > 0 else {
+                message = "没有可替换的匹配。"
+                return
+            }
+            pendingReplace = (count.matches, count.files)
         }
-        guard count.matches > 0 else {
-            message = "没有可替换的匹配。"
-            return
-        }
-        pendingReplace = (count.matches, count.files)
     }
 
     private func performReplaceAll() {
         pendingReplace = nil
-        let result = store.replaceInProject(
-            query: query, replacement: replacement, options: options
-        )
-        if let error = result.errorMessage {
-            message = error
-        } else {
-            message = "已在 \(result.changedFileCount) 个文件中替换 "
-                + "\(result.totalReplacements) 处并保存。"
+        guard !isReplacing else { return }
+        replaceCountFlag?.cancel()
+        replaceFlag?.cancel()
+        actionGeneration &+= 1
+        let generation = actionGeneration
+        let files = store.fileSnapshots
+        let query = self.query
+        let replacement = self.replacement
+        let options = self.options
+        let flag = MXCancellationFlag()
+        replaceFlag = flag
+        isCountingReplace = false
+        isReplacing = true
+        Task { @MainActor in
+            let planned = await Task.detached(priority: .userInitiated) {
+                ProjectSearch.replaceAll(
+                    files: files, query: query,
+                    replacement: replacement, options: options,
+                    shouldCancel: { flag.isCancelled }
+                )
+            }.value
+            guard generation == actionGeneration,
+                  !flag.isCancelled else { return }
+            let result = store.applyProjectReplace(
+                planned, query: query, replacement: replacement
+            )
+            isReplacing = false
+            if let error = result.errorMessage {
+                message = error
+            } else {
+                message = "已在 \(result.changedFileCount) 个文件中替换 "
+                    + "\(result.totalReplacements) 处并保存。"
+            }
+            refreshMarkers()
         }
-        runSearch()
-        refreshMarkers()
     }
 
     private func replaceOne(_ match: ProjectSearchMatch) {
+        guard !isReplacing, !isCountingReplace else { return }
         if store.replaceProjectMatch(
             match, query: query,
             replacement: replacement, options: options
         ) {
             message = "已替换 \(match.locationText) 并保存。"
+            // 内容版本变了，searchKey 变化会触发防抖重搜。
         } else {
             message = "\(match.locationText) 内容已变化，"
                 + "没有替换，已重新搜索。"
+            scheduleSearch(debounce: false)
         }
-        runSearch()
         refreshMarkers()
     }
 
@@ -476,9 +593,39 @@ struct ProjectSearchView: View {
             dismiss()
         } else {
             message = "\(filePath) 已不在项目中，已重新搜索。"
-            runSearch()
+            scheduleSearch(debounce: false)
             refreshMarkers()
         }
+    }
+
+    private func cancelReplaceAction() {
+        actionGeneration &+= 1
+        replaceCountFlag?.cancel()
+        replaceCountFlag = nil
+        replaceFlag?.cancel()
+        replaceFlag = nil
+        isCountingReplace = false
+        isReplacing = false
+        pendingReplace = nil
+        message = s.t("已取消。", "Cancelled.")
+    }
+
+    private func cancelPendingWork() {
+        searchFlag?.cancel()
+        searchFlag = nil
+        searchGeneration &+= 1
+        isSearching = false
+        markersFlag?.cancel()
+        markersFlag = nil
+        markersGeneration &+= 1
+        isScanningMarkers = false
+        replaceCountFlag?.cancel()
+        replaceCountFlag = nil
+        replaceFlag?.cancel()
+        replaceFlag = nil
+        actionGeneration &+= 1
+        isCountingReplace = false
+        isReplacing = false
     }
 
     // MARK: - 标记页签
@@ -524,14 +671,26 @@ struct ProjectSearchView: View {
                 .controlSize(.small)
                 .disabled(filteredMarkers.isEmpty)
                 .accessibilityLabel(s.t("下一个标记", "Next Marker"))
+                if isScanningMarkers {
+                    ProgressView().controlSize(.small)
+                }
                 Button {
-                    refreshMarkers()
+                    if isScanningMarkers {
+                        cancelMarkersScan()
+                    } else {
+                        refreshMarkers()
+                    }
                 } label: {
-                    Image(systemName: "arrow.clockwise")
+                    Image(systemName: isScanningMarkers
+                        ? "xmark.circle" : "arrow.clockwise")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .accessibilityLabel(s.t("重新扫描标记", "Rescan Markers"))
+                .accessibilityLabel(
+                    isScanningMarkers
+                        ? s.t("取消扫描标记", "Cancel Marker Scan")
+                        : s.t("重新扫描标记", "Rescan Markers")
+                )
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -694,8 +853,33 @@ struct ProjectSearchView: View {
         }
     }
 
+    private func cancelMarkersScan() {
+        markersFlag?.cancel()
+        markersFlag = nil
+        markersGeneration &+= 1
+        isScanningMarkers = false
+    }
+
     private func refreshMarkers() {
-        markers = store.codeMarkers
+        markersFlag?.cancel()
+        markersGeneration &+= 1
+        let generation = markersGeneration
+        let files = store.fileSnapshots
+        let flag = MXCancellationFlag()
+        markersFlag = flag
+        isScanningMarkers = true
+        Task { @MainActor in
+            let scanned = await Task.detached(priority: .userInitiated) {
+                TodoMarkers.scan(
+                    files: files,
+                    shouldCancel: { flag.isCancelled }
+                )
+            }.value
+            guard generation == markersGeneration,
+                  !flag.isCancelled else { return }
+            markers = scanned
+            isScanningMarkers = false
+        }
     }
 
     /// 按主窗格当前文件/光标行跳上一个/下一个（筛选后）标记，循环。

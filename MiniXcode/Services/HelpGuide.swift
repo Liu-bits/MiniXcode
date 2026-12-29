@@ -200,8 +200,8 @@ public enum MXHelpGuide {
                   "Files tab: fuzzy-match by name/path into the active pane; ⇧⌘O opens Quick Open with recents and cross-project files."),
                 b("快捷键页：按分类列全部命令与快捷键，点按可直接执行；无快捷键的明说靠触摸入口。设置页也有这两个入口。",
                   "Shortcuts tab: every command by category with its keys, tap to run; keyless commands say so. Settings has both entries too."),
-                p("常用键：⌘S 保存、⌥⌘S 保存全部、⌘R 运行、⌘. 停止、⌘W 关闭标签、⌘, 设置、⌘F 查找、⌘⇧F 全项目搜索、⌃⌘J 跳转定义、⌃⌘? 快速帮助、⇧⌘/ 打开本帮助。",
-                  "Common keys: ⌘S save, ⌥⌘S save all, ⌘R run, ⌘. stop, ⌘W close tab, ⌘, settings, ⌘F find, ⌘⇧F find in project, ⌃⌘J jump to definition, ⌃⌘? quick help, ⇧⌘/ this help."),
+                p("常用键：⌘S 保存、⌥⌘S 保存全部、⌘R 运行、⌘. 停止、⌘W 关闭标签、⌘, 设置、⌘F 查找、⌘⇧F 全项目搜索、⌘/ 切换行注释、⌃⌘J 跳转定义、⌃⌘? 快速帮助、⇧⌘/ 打开本帮助。",
+                  "Common keys: ⌘S save, ⌥⌘S save all, ⌘R run, ⌘. stop, ⌘W close tab, ⌘, settings, ⌘F find, ⌘⇧F find in project, ⌘/ toggle line comment, ⌃⌘J jump to definition, ⌃⌘? quick help, ⇧⌘/ this help."),
                 note("没有外接键盘完全没问题：每条命令都有触摸入口，快捷键总览里写的键与真实绑定同源，不会出现总览里有、按了没反应的键。",
                      "No external keyboard? No problem: every command has a touch entry, and the shortcut overview is generated from the same registry as the real bindings."),
             ]
@@ -230,6 +230,8 @@ public enum MXHelpGuide {
                   "Brackets next to the cursor highlight as a pair; unmatched ones turn red. Brackets in comments and strings don't count."),
                 b("回车继承缩进、开括号后加一级、成对括号间回车展开三行、敲闭括号自动对齐；缩进单位按文件现有风格推断（Tab/2/4 空格），推断不出默认 4 空格。",
                   "Return keeps indent, adds a level after opening brackets, expands bracket pairs to three lines, and aligns closing brackets as you type. Indent unit is inferred from the file (Tab/2/4 spaces), defaulting to 4."),
+                b("C/C++ 文件（.c/.cpp/.cc/.h/.hpp/.hh/.hxx 等）：按 C/C++ 关键字、非嵌套块注释、字符串/字符与预处理指令着色；支持括号匹配、折叠、自动缩进、格式化与查找替换。⌘/ 或编辑菜单「切换行注释」给选中行加上或去掉 //。当前版本只支持编辑，不支持在本机编译 C/C++。",
+                  "C/C++ files (.c/.cpp/.cc/.h/.hpp/.hh/.hxx etc.): highlighted with C/C++ keywords, non-nesting block comments, strings/chars and preprocessor directives; bracket matching, folding, auto-indent, formatting, find and replace work too. ⌘/ or Toggle Line Comment in the editor menu adds or removes // on the selected lines. This version supports editing only — on-device C/C++ compilation is not available."),
             ]
         ),
         MXHelpTopic(
@@ -450,8 +452,8 @@ public enum MXHelpGuide {
                   "IPA artifacts scan real files and share/export to Files. Optimization level and \"allow unsigned IPA\" are adjustable (optimization shares one source with the Scheme)."),
                 b("资源目录暂不打包进 .app，构建日志会说明；SPM 包当前只登记校验，日志会说明有几个包未参与编译。",
                   "Asset catalogs are not packaged into the .app yet, and the build log says so. SPM packages are only recorded and validated for now; the log states how many packages did not take part."),
-                note("当前版本还不能在本机编译源码，构建会在编译阶段说明原因，不会生成 IPA。工具链与签名可以先配好，供之后的构建使用。",
-                     "This version cannot compile sources on-device yet: builds stop at the compile stage with the reason shown and do not produce an IPA. Toolchain and signing can be set up now for later builds."),
+                note("当前版本还不能在本机编译源码，构建会在编译阶段说明原因，不会生成 IPA。项目含 C/C++ 文件时，构建入口会直接提示不支持本机编译 C/C++，并建议在 Mac 上用 Xcode 构建；C/C++ 文件仍可在设备上编辑。工具链与签名可以先配好，供之后的构建使用。",
+                     "This version cannot compile sources on-device yet: builds stop at the compile stage with the reason shown and do not produce an IPA. If a project contains C/C++ files, build actions say on-device C/C++ compilation is not supported and suggest building with Xcode on a Mac; C/C++ files can still be edited on device. Toolchain and signing can be set up now for later builds."),
             ]
         ),
         MXHelpTopic(

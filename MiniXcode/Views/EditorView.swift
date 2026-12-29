@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// 代码编辑器：行号 + 断点槽 + Swift 语法高亮 + 当前行高亮 +
+/// 代码编辑器：行号 + 断点槽 + Swift / C / C++ 语法高亮 + 当前行高亮 +
 /// 查找/替换栏 + 跳转行 + 代码补全 + 跳转定义 + 文档注释生成
 /// （⌥⌘/）+ 快速帮助（⌃⌘?）+ SwiftUI 预览分屏 +
 /// 代码折叠（行号槽箭头/右上角菜单/⌥⌘←→）+ 括号匹配高亮 +
@@ -155,6 +155,9 @@ struct EditorView: View {
     /// 无折叠时用防抖后的折叠区域：打字过程中不逐键做整文件遮罩扫描，
     /// 停顿约 150ms 后再刷新行号槽箭头。
     @State private var deferredFoldRegions: [EditorAssist.FoldRegion] = []
+    @State private var isLintingFile = false
+    @State private var lintFileFlag: MXCancellationFlag?
+    @State private var lintFileGeneration = 0
 
     enum PreviewMode {
         case editor, split, preview
@@ -277,6 +280,27 @@ struct EditorView: View {
                 editorToolButtons
             }
         }
+        .overlay(alignment: .bottom) {
+            if isLintingFile {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(settings.strings.t(
+                        "正在检查当前文件…", "Checking current file…"
+                    ))
+                        .font(.caption)
+                    Button(settings.strings.t("取消", "Cancel")) {
+                        cancelLintFile()
+                    }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .mxGlassCapsule()
+                .padding(.bottom, 12)
+            }
+        }
         .background {
             // 自身弹层（重命名/提取/快速帮助等）打开时不响应，
             // Esc 留给关闭弹层，不在后面误关补全。
@@ -328,6 +352,7 @@ struct EditorView: View {
             snippetDraftBody = nil
             showLint = false
             lintReport = nil
+            cancelLintFile()
             extractPlan = nil
             extractSelection = nil
             // 折叠头行号是上一个文件的，带过去会误折新文件的块。
@@ -432,14 +457,14 @@ struct EditorView: View {
                         revealLine(issue.line)
                         selectSourceRange(issue.range)
                     },
-                    onFix: { issue in
-                        fixLintIssue(issue)
+                    onFix: { issue, flag in
+                        await fixLintIssueAsync(issue, flag: flag)
                     },
-                    onFixAll: {
-                        fixAllLintIssues()
+                    onFixAll: { flag in
+                        await fixAllLintIssuesAsync(flag: flag)
                     },
-                    onRerun: {
-                        runLint()
+                    onRerun: { flag in
+                        await runLintAsync(flag: flag)
                     }
                 )
             }
@@ -521,6 +546,7 @@ struct EditorView: View {
                 // 字号必须与行号槽用同一设置，否则改字号后槽位错位。
                 fontSize: effectiveEditorFontSize,
                 theme: editorTheme,
+                fileExtension: file.fileExtension,
                 projection: projection,
                 codeAssistEnabled: codeAssistEnabled,
                 displayCurrentLine: displayCurrentLine,
@@ -879,6 +905,45 @@ struct EditorView: View {
         )
     }
 
+    // MARK: - 行注释
+
+    private var canToggleLineComment: Bool {
+        MXSourceLanguage.supportsLineComments(fileExtension: file.fileExtension)
+    }
+
+    /// ⌘/：切换选区（无选区时当前行）的 // 行注释。
+    private func performToggleLineComment() {
+        if previewMode == .preview {
+            previewMode = .editor
+        }
+        guard canToggleLineComment else {
+            docMessageTitle = "行注释"
+            docMessage = "当前文件类型不支持 // 行注释。"
+            return
+        }
+        let selection = selectionRange.length > 0
+            || selectionRange.location == cursorOffset
+            ? selectionRange
+            : NSRange(location: cursorOffset, length: 0)
+        guard let edit = EditorAssist.toggleLineComment(
+            in: file.content, selection: selection,
+            fileExtension: file.fileExtension
+        ) else {
+            docMessageTitle = "行注释"
+            docMessage = "先把光标放到要注释的代码行，或选中多行代码。"
+            return
+        }
+        let newText = edit.applying(to: file.content)
+        lastAppliedCompletionText = newText
+        file.content = newText
+        onContentChanged()
+        completionArmed = false
+        completionDismissed = true
+        forceCompletion = false
+        selectionRange = edit.selection
+        selectSourceRange(edit.selection)
+    }
+
     // MARK: - 代码格式化
 
     private var canFormatCurrentFile: Bool {
@@ -960,44 +1025,88 @@ struct EditorView: View {
             docMessage = "Lint 检查只对 Swift 文件可用。"
             return
         }
+        guard !isLintingFile else { return }
         if previewMode == .preview {
             previewMode = .editor
         }
-        lintReport = runLint()
-        showLint = true
+        lintFileFlag?.cancel()
+        lintFileGeneration &+= 1
+        let generation = lintFileGeneration
+        let base = settings.lintConfiguration
+        let files = projectFiles
+        let content = file.content
+        let path = file.relativePath
+        let flag = MXCancellationFlag()
+        lintFileFlag = flag
+        isLintingFile = true
+        Task { @MainActor in
+            let report = await Task.detached(priority: .userInitiated) {
+                let resolved = MXCodeLinter.configuration(
+                    base: base, projectFiles: files
+                )
+                var scanned = MXCodeLinter.lint(
+                    text: content,
+                    filePath: path,
+                    configuration: resolved.configuration
+                )
+                scanned.usedSwiftLintConfig = resolved.usedYAML
+                return scanned
+            }.value
+            guard generation == lintFileGeneration,
+                  !flag.isCancelled else { return }
+            isLintingFile = false
+            lintReport = report
+            showLint = true
+        }
     }
 
-    private func runLint() -> MXLintReport {
-        let resolved = MXCodeLinter.configuration(
-            base: settings.lintConfiguration,
-            projectFiles: projectFiles
-        )
-        var report = MXCodeLinter.lint(
-            text: file.content,
-            filePath: file.relativePath,
-            configuration: resolved.configuration
-        )
-        report.usedSwiftLintConfig = resolved.usedYAML
+    private func cancelLintFile() {
+        lintFileGeneration &+= 1
+        lintFileFlag?.cancel()
+        lintFileFlag = nil
+        isLintingFile = false
+    }
+
+    /// 结果页里的重新检查/修复后重查放到后台，主线程只收结果。
+    @MainActor
+    private func runLintAsync(flag: MXCancellationFlag) async -> MXLintReport {
+        let base = settings.lintConfiguration
+        let files = projectFiles
+        let content = file.content
+        let path = file.relativePath
+        let report = await Task.detached(priority: .userInitiated) {
+            let resolved = MXCodeLinter.configuration(
+                base: base, projectFiles: files
+            )
+            var scanned = MXCodeLinter.lint(
+                text: content,
+                filePath: path,
+                configuration: resolved.configuration
+            )
+            scanned.usedSwiftLintConfig = resolved.usedYAML
+            return scanned
+        }.value
+        guard !flag.isCancelled else { return report }
         lintReport = report
         return report
     }
 
-    /// 修复单条：原文对不上（检查后改过）返回 nil，
-    /// 结果页如实提示跳过，不按旧偏移乱改。
-    private func fixLintIssue(
-        _ issue: MXLintIssue
-    ) -> MXLintReport? {
+    @MainActor
+    private func fixLintIssueAsync(
+        _ issue: MXLintIssue, flag: MXCancellationFlag
+    ) async -> MXLintReport? {
         let outcome = MXCodeLinter.applyFixes(
             issues: [issue], to: file.content
         )
         guard outcome.appliedIssueCount == 1 else { return nil }
         applyLintText(outcome.text)
-        return runLint()
+        return await runLintAsync(flag: flag)
     }
 
-    private func fixAllLintIssues() -> (
-        report: MXLintReport, applied: Int, skipped: Int
-    ) {
+    @MainActor
+    private func fixAllLintIssuesAsync(
+        flag: MXCancellationFlag
+    ) async -> (report: MXLintReport, applied: Int, skipped: Int) {
         let issues = lintReport?.issues ?? []
         let outcome = MXCodeLinter.applyFixes(
             issues: issues, to: file.content
@@ -1005,11 +1114,8 @@ struct EditorView: View {
         if outcome.appliedIssueCount > 0 {
             applyLintText(outcome.text)
         }
-        return (
-            runLint(),
-            outcome.appliedIssueCount,
-            outcome.skippedIssueCount
-        )
+        let report = await runLintAsync(flag: flag)
+        return (report, outcome.appliedIssueCount, outcome.skippedIssueCount)
     }
 
     /// Lint 修复只改编辑缓冲（与格式化一致，不自动保存）；
@@ -1801,6 +1907,14 @@ struct EditorView: View {
                               systemImage: "checkmark.shield")
                     }
                 }
+                if canToggleLineComment {
+                    Divider()
+                    Button {
+                        performToggleLineComment()
+                    } label: {
+                        Label("切换行注释", systemImage: "text.bubble")
+                    }
+                }
                 if canFormatCurrentFile {
                     Divider()
                     Button {
@@ -2128,6 +2242,8 @@ struct EditorView: View {
             performQuickHelp()
         case .addDocComment:
             performAddDocComment()
+        case .toggleLineComment:
+            performToggleLineComment()
         case .formatDocument:
             performFormat(selectionOnly: false)
         case .formatSelection:
@@ -2210,7 +2326,14 @@ struct EditorView: View {
     // MARK: - 行号 + 断点槽 + 折叠箭头
 
     private var gutter: some View {
-        GeometryReader { proxy in
+        let totalLines = projection.lineCount
+        let gutterWidth = EditorMetrics.gutterWidth(
+            fontSize: effectiveEditorFontSize, lineCount: totalLines
+        )
+        let lineNumberWidth = EditorMetrics.lineNumberWidth(
+            fontSize: effectiveEditorFontSize, lineCount: totalLines
+        )
+        return GeometryReader { proxy in
             // 只建可见窗口内的行号行（上下各留缓冲，滚动时不露白）：
             // 千行文件此前每帧滚动都要重建全部行视图。窗口首行用
             // 顶部留白补齐它在全文中的位置，再整体按滚动偏移平移，
@@ -2240,7 +2363,9 @@ struct EditorView: View {
                     gutterRow(
                         line: line,
                         foldRegion: headRegions[line],
-                        isFolded: foldedHeads.contains(line)
+                        isFolded: foldedHeads.contains(line),
+                        gutterWidth: gutterWidth,
+                        lineNumberWidth: lineNumberWidth
                     )
                 }
             }
@@ -2250,15 +2375,19 @@ struct EditorView: View {
                     + CGFloat(visibleRows.lowerBound - 1) * lineHeight
             )
             .offset(y: -scrollOffsetY)
-            .frame(width: EditorMetrics.gutterWidth(fontSize: effectiveEditorFontSize), height: proxy.size.height, alignment: .top)
+            .frame(width: gutterWidth, height: proxy.size.height, alignment: .top)
             .clipped()
         }
-        .frame(width: EditorMetrics.gutterWidth(fontSize: effectiveEditorFontSize))
+        .frame(width: gutterWidth)
         .background(editorTheme.gutterColor.swiftUIColor)
     }
 
     private func gutterRow(
-        line: Int, foldRegion: EditorAssist.FoldRegion?, isFolded: Bool
+        line: Int,
+        foldRegion: EditorAssist.FoldRegion?,
+        isFolded: Bool,
+        gutterWidth: CGFloat,
+        lineNumberWidth: CGFloat
     ) -> some View {
         let hasBreakpoint = breakpointLines.contains(line)
         let isCurrent = currentLine == line
@@ -2318,14 +2447,20 @@ struct EditorView: View {
                     : (isCurrent || isPaused
                         ? editorTheme.plain.swiftUIColor
                         : editorTheme.gutterTextColor.swiftUIColor))
-                .frame(width: EditorMetrics.lineNumberWidth(fontSize: effectiveEditorFontSize), alignment: .trailing)
+                .frame(width: lineNumberWidth, alignment: .trailing)
         }
         .padding(.trailing, 6)
         .frame(
-            width: EditorMetrics.gutterWidth(fontSize: effectiveEditorFontSize),
+            width: gutterWidth,
             height: EditorMetrics.lineHeight(fontSize: effectiveEditorFontSize)
         )
-        .background(isPaused ? editorTheme.currentLine.swiftUIColor : Color.clear)
+        .background(
+            isPaused
+                ? editorTheme.currentLine.swiftUIColor
+                : (isCurrent
+                    ? editorTheme.currentLine.swiftUIColor.opacity(0.65)
+                    : Color.clear)
+        )
         .contentShape(Rectangle())
     }
 }
@@ -2344,13 +2479,16 @@ enum EditorMetrics {
 
     /// 行号列宽随字号缩放（13pt 时 30，与旧固定值一致），
     /// 动态字体放大后行号不再被截断。
-    static func lineNumberWidth(fontSize: Double) -> CGFloat {
-        max(30, CGFloat(fontSize) * 30 / 13)
+    static func lineNumberWidth(fontSize: Double, lineCount: Int = 1) -> CGFloat {
+        // 行号超过当前位数时自动加宽，四位数起不再被裁掉。
+        let digits = max(2, String(max(1, lineCount)).count)
+        let digitWidth = CGFloat(fontSize) * 7.8 / 13
+        return max(30, CGFloat(digits) * digitWidth + 10)
     }
 
-    static func gutterWidth(fontSize: Double) -> CGFloat {
+    static func gutterWidth(fontSize: Double, lineCount: Int = 1) -> CGFloat {
         // 折叠箭头 16 + 间距 2 + 断点槽 26 + 间距 2 + 行号列 + 尾边距 6。
-        52 + lineNumberWidth(fontSize: fontSize)
+        52 + lineNumberWidth(fontSize: fontSize, lineCount: lineCount)
     }
 
     /// 行号槽当前需要物化的行区间（1 起，闭区间）：与视口相交
@@ -2490,6 +2628,7 @@ private struct CodeTextView: UIViewRepresentable {
     var fontSize: Double = AppSettings.defaultEditorFontSize
     /// 当前编辑器主题（背景/语法色/当前行都走它）。
     var theme: MXEditorTheme = .defaultDark
+    var fileExtension: String = "swift"
     var projection: EditorAssist.FoldProjection
     var codeAssistEnabled: Bool = true
     /// 当前行高亮用的显示行号（源码行被折叠藏住时为 nil）。
@@ -2556,7 +2695,8 @@ private struct CodeTextView: UIViewRepresentable {
             fontSize: fontSize, theme: theme,
             matchRanges: matchRanges, activeMatchRange: activeMatchRange,
             bracketRanges: bracketRanges,
-            unmatchedBracketRange: unmatchedBracketRange
+            unmatchedBracketRange: unmatchedBracketRange,
+            fileExtension: fileExtension
         )
     }
 
@@ -3007,7 +3147,8 @@ private struct CodeTextView: UIViewRepresentable {
                             matchRanges: parent.matchRanges,
                             activeMatchRange: parent.activeMatchRange,
                             bracketRanges: parent.bracketRanges,
-                            unmatchedBracketRange: parent.unmatchedBracketRange
+                            unmatchedBracketRange: parent.unmatchedBracketRange,
+                            fileExtension: parent.fileExtension
                         ),
                         to: textView
                     )
@@ -3073,7 +3214,8 @@ private struct CodeTextView: UIViewRepresentable {
                         matchRanges: self.parent.matchRanges,
                         activeMatchRange: self.parent.activeMatchRange,
                         bracketRanges: self.parent.bracketRanges,
-                        unmatchedBracketRange: self.parent.unmatchedBracketRange
+                        unmatchedBracketRange: self.parent.unmatchedBracketRange,
+                        fileExtension: self.parent.fileExtension
                     ),
                     to: textView
                 )
@@ -3127,7 +3269,8 @@ private struct CodeTextView: UIViewRepresentable {
             )
             let highlighted = SwiftHighlighter.highlight(
                 newProjection.displayText, currentLine: displayLine,
-                fontSize: parent.fontSize, theme: parent.theme
+                fontSize: parent.fontSize, theme: parent.theme,
+                fileExtension: parent.fileExtension
             )
             if displayUnchanged {
                 parent.applyHighlight(highlighted, to: textView)
@@ -3282,7 +3425,7 @@ private struct CodeTextView: UIViewRepresentable {
     }
 }
 
-// MARK: - Swift 语法高亮
+// MARK: - 语法高亮（Swift / C / C++ / 其他）
 
 enum SwiftHighlighter {
     static func highlight(
@@ -3293,7 +3436,8 @@ enum SwiftHighlighter {
         matchRanges: [NSRange] = [],
         activeMatchRange: NSRange? = nil,
         bracketRanges: [NSRange] = [],
-        unmatchedBracketRange: NSRange? = nil
+        unmatchedBracketRange: NSRange? = nil,
+        fileExtension: String = ""
     ) -> NSAttributedString {
         let font = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
         let paragraph = NSMutableParagraphStyle()
@@ -3310,7 +3454,10 @@ enum SwiftHighlighter {
 
         // 单次扫描词法着色（注释/字符串整段跳过，不再跑 8 条正则）。
         // 大文件每敲一个字只做一次线性扫描，滚动不再触发重高亮。
-        for run in SwiftSyntaxLexer.coloredRuns(in: source, theme: theme) {
+        let language = MXSourceLanguage.detect(fileExtension: fileExtension)
+        for run in SwiftSyntaxLexer.coloredRuns(
+            in: source, theme: theme, language: language
+        ) {
             result.addAttribute(
                 .foregroundColor, value: run.color, range: run.range
             )

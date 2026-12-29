@@ -74,10 +74,16 @@ struct CodeMarkerFileGroup: Equatable, Identifiable {
 enum TodoMarkers {
 
     /// 扫全部文件，按路径 → 行 → 偏移排序。
-    static func scan(files: [ProjectFileSnapshot]) -> [CodeMarker] {
-        files
-            .sorted(by: { $0.path < $1.path })
-            .flatMap { scan(path: $0.path, content: $0.content) }
+    static func scan(
+        files: [ProjectFileSnapshot],
+        shouldCancel: () -> Bool = { false }
+    ) -> [CodeMarker] {
+        var result: [CodeMarker] = []
+        for file in files.sorted(by: { $0.path < $1.path }) {
+            if shouldCancel() { break }
+            result.append(contentsOf: scan(path: file.path, content: file.content))
+        }
+        return result
     }
 
     static func scan(path: String, content: String) -> [CodeMarker] {
@@ -279,7 +285,7 @@ enum TodoMarkers {
             }
             let slashExtensions: Set<String> = [
                 "swift", "m", "mm", "h", "hh", "c", "cc", "cpp", "cxx",
-                "hpp", "js", "jsx", "ts", "tsx", "java", "kt", "kts",
+                "hpp", "hxx", "js", "jsx", "ts", "tsx", "java", "kt", "kts",
                 "scala", "go", "rs", "css", "scss", "less", "cs", "dart",
                 "groovy", "zig", "metal", "strings", "php",
             ]

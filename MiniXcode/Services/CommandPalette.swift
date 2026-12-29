@@ -207,6 +207,8 @@ public enum MXCommandRequirement: String, CaseIterable, Equatable, Hashable {
     case editableFile
     case swiftFile
     case codeFile
+    /// 当前文件类型支持 `//` 行注释。
+    case lineCommentable
     /// 当前文件类型支持代码格式化（见 MXCodeFormatter）。
     case formattableFile
     /// 当前文件有未保存改动。
@@ -242,6 +244,10 @@ public enum MXCommandRequirement: String, CaseIterable, Equatable, Hashable {
             return chinese ? "只对 Swift 文件可用" : "Swift files only"
         case .codeFile:
             return chinese ? "只对代码文件可用" : "Code files only"
+        case .lineCommentable:
+            return chinese
+                ? "当前文件类型不支持 // 行注释"
+                : "This file type doesn't support // comments"
         case .formattableFile:
             return chinese
                 ? "当前文件类型不支持格式化"
@@ -282,7 +288,7 @@ public enum MXCommandRequirement: String, CaseIterable, Equatable, Hashable {
         case .project: return 1
         case .file: return 2
         case .editableFile: return 3
-        case .swiftFile, .codeFile, .formattableFile: return 4
+        case .swiftFile, .codeFile, .lineCommentable, .formattableFile: return 4
         case .navigatorToggleable, .inspectorToggleable: return 5
         case .multipleScenes: return 6
         case .split: return 7
@@ -305,6 +311,7 @@ public struct MXCommandContext: Equatable {
     public var isSwiftFile = false
     public var isCodeFile = false
     public var isFormattableFile = false
+    public var supportsLineComments = false
     public var isCurrentFileDirty = false
     public var hasAnyDirtyFile = false
     public var isBuildIdle = true
@@ -329,6 +336,7 @@ public struct MXCommandContext: Equatable {
         case .editableFile: return hasEditableFile
         case .swiftFile: return isSwiftFile
         case .codeFile: return isCodeFile
+        case .lineCommentable: return supportsLineComments
         case .formattableFile: return isFormattableFile
         case .dirtyFile: return isCurrentFileDirty
         case .anyDirtyFile: return hasAnyDirtyFile
@@ -397,6 +405,7 @@ public enum MXCommandID: String, CaseIterable, Equatable, Hashable {
     case fileOutline
     // 编辑与重构
     case addDocComment
+    case toggleLineComment
     case formatDocument
     case formatSelection
     case lintCurrentFile
@@ -454,7 +463,7 @@ public enum MXCommandID: String, CaseIterable, Equatable, Hashable {
         switch self {
         case .findInFile, .findNext, .findPrevious,
              .goToLine, .goToDefinition, .quickHelp,
-             .addDocComment, .formatDocument, .formatSelection,
+             .addDocComment, .toggleLineComment, .formatDocument, .formatSelection,
              .lintCurrentFile,
              .renameSymbol, .extractMethod,
              .extractHints, .showCompletion, .dismissCompletion,
@@ -869,6 +878,15 @@ public enum MXCommandRegistry {
             keywords: ["doc comment", "wendang zhushi", "注释"],
             systemImage: "text.badge.plus",
             requirements: [.editableFile, .swiftFile]),
+        cmd(.toggleLineComment, "切换行注释", "Toggle Line Comment",
+            detailZH: "给选中行（无选区时当前行）加上或去掉 // 行注释",
+            detailEN: "Add or remove // line comments on the selected lines (or the current line)",
+            category: .editing,
+            shortcut: MXShortcut([.command], .character("/")),
+            keywords: ["comment", "uncomment", "toggle comment", "zhushi",
+                       "注释", "行注释", "取消注释"],
+            systemImage: "text.bubble",
+            requirements: [.editableFile, .lineCommentable]),
         cmd(.formatDocument, "格式化文档", "Format Document",
             detailZH: "重新缩进全文并整理空白；JSON 美化保键序。只动空白，不改字符串/注释内容（设置里调缩进风格）",
             detailEN: "Re-indent the whole file and tidy whitespace; JSON pretty-prints keeping key order. Whitespace only — string/comment contents untouched (indent style in Settings)",

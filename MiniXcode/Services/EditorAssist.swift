@@ -22,8 +22,8 @@ enum EditorAssist {
     static func supportsCodeAssist(fileExtension: String) -> Bool {
         let codeExtensions: Set<String> = [
             "", "swift", "json", "js", "jsx", "ts", "tsx", "c", "h",
-            "cpp", "cxx", "cc", "hpp", "m", "mm", "java", "kt", "kts",
-            "go", "rs", "cs", "php", "css", "scss", "sh",
+            "cpp", "cxx", "cc", "hpp", "hh", "hxx", "m", "mm",
+            "java", "kt", "kts", "go", "rs", "cs", "php", "css", "scss", "sh",
         ]
         return codeExtensions.contains(fileExtension.lowercased())
     }
@@ -795,6 +795,120 @@ enum EditorAssist {
                 location: location + startShift,
                 length: length + endShift - startShift
             )
+        )
+    }
+
+    /// ⌘/ 行注释切换：对选区触及的每一行（无选区时当前行）加上
+    /// 或去掉 `// ` 前缀；空行保持原样，全部已注释时取消注释。
+    /// 不支持的扩展名、或选区全是空行时返回 nil。
+    static func toggleLineComment(
+        in text: String,
+        selection: NSRange,
+        fileExtension: String
+    ) -> TextEdit? {
+        guard MXSourceLanguage.supportsLineComments(
+            fileExtension: fileExtension
+        ) else { return nil }
+        let ns = text as NSString
+        let location = min(max(0, selection.location), ns.length)
+        let length = min(max(0, selection.length), ns.length - location)
+        let starts = lineStarts(of: text)
+        let startLine = lineNumber(forOffset: location, lineStarts: starts)
+        var endLine = lineNumber(
+            forOffset: location + length, lineStarts: starts
+        )
+        if length > 0, endLine > startLine,
+           location + length == starts[endLine - 1] {
+            endLine -= 1
+        }
+        let rangeStart = starts[startLine - 1]
+        let rangeEnd = endLine < starts.count
+            ? starts[endLine] - 1 : ns.length
+        var lines: [String] = []
+        for line in startLine...endLine {
+            let lineStart = starts[line - 1]
+            let lineEnd = line < starts.count
+                ? starts[line] - 1 : ns.length
+            lines.append(ns.substring(with: NSRange(
+                location: lineStart, length: lineEnd - lineStart
+            )))
+        }
+        let nonEmpty = lines.filter {
+            !$0.trimmingCharacters(in: .whitespaces).isEmpty
+        }
+        guard !nonEmpty.isEmpty else { return nil }
+        let allCommented = nonEmpty.allSatisfy {
+            $0.trimmingCharacters(in: .whitespaces).hasPrefix("//")
+        }
+        var changed = false
+        var newLines: [String] = []
+        newLines.reserveCapacity(lines.count)
+        var addedLengths = Array(repeating: 0, count: lines.count)
+        var removedLengths = Array(repeating: 0, count: lines.count)
+        for (index, line) in lines.enumerated() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else {
+                newLines.append(line)
+                continue
+            }
+            let indent = line.prefix { $0 == " " || $0 == "\t" }
+            let body = line.dropFirst(indent.count)
+            if allCommented {
+                guard body.hasPrefix("//") else {
+                    newLines.append(line)
+                    continue
+                }
+                let after = body.dropFirst(2)
+                let removeSpace = after.first == " " ? 1 : 0
+                let newLine = String(indent)
+                    + String(after.dropFirst(removeSpace))
+                newLines.append(newLine)
+                removedLengths[index] = (line as NSString).length
+                    - (newLine as NSString).length
+                changed = true
+            } else {
+                let newLine = String(indent) + "// " + String(body)
+                newLines.append(newLine)
+                addedLengths[index] = (newLine as NSString).length
+                    - (line as NSString).length
+                changed = true
+            }
+        }
+        guard changed else { return nil }
+        let replacement = newLines.joined(separator: "\n")
+        let newRangeLength = (replacement as NSString).length
+        let newSelection: NSRange
+        if length == 0 {
+            // 零长度选区只涉及光标所在这一行，lines 只有一个元素。
+            let column = location - starts[startLine - 1]
+            let oldLine = lines[0]
+            let indent = oldLine.prefix {
+                $0 == " " || $0 == "\t"
+            }.count
+            var newColumn = column
+            if addedLengths[0] > 0 {
+                if column > indent {
+                    newColumn = column + addedLengths[0]
+                }
+            } else if removedLengths[0] > 0 {
+                if column > indent {
+                    newColumn = max(indent, column - removedLengths[0])
+                }
+            }
+            let lineLength = (newLines[0] as NSString).length
+            newSelection = NSRange(
+                location: rangeStart + min(newColumn, lineLength),
+                length: 0
+            )
+        } else {
+            newSelection = NSRange(
+                location: rangeStart, length: newRangeLength
+            )
+        }
+        return TextEdit(
+            range: NSRange(location: rangeStart, length: rangeEnd - rangeStart),
+            replacement: replacement,
+            selection: newSelection
         )
     }
 

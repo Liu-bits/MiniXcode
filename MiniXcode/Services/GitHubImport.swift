@@ -147,7 +147,8 @@ public struct GitHubImporter {
 
     /// 文本类扩展名白名单；无扩展名的常见文本文件按文件名认。
     static let textExtensions: Set<String> = [
-        "swift", "m", "mm", "h", "c", "cpp", "cc", "hpp", "kt", "java",
+        "swift", "m", "mm", "h", "c", "cpp", "cc", "cxx", "hpp", "hh",
+        "hxx", "kt", "java",
         "js", "ts", "tsx", "jsx", "json", "plist", "xml", "yml", "yaml",
         "toml", "md", "txt", "html", "css", "sh", "py", "rb", "go", "rs",
         "storyboard", "xib", "entitlements", "xcconfig", "gitignore",

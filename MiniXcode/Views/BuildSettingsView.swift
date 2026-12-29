@@ -269,19 +269,18 @@ struct BuildSettingsView: View {
         Section {
             Label(
                 s.t(
-                    "保存只写这个 .xcconfig 文件。当前单 target 后端"
-                        + "尚未把这些设置传给真实编译器：部署目标、"
+                    "保存只写这个 .xcconfig 文件。当前版本还不会把"
+                        + "这些设置传给编译器：部署目标、"
                         + "Bundle ID、优化等仍取项目记录与 Scheme，"
                         + "改这里不会改变下一次构建。每项下方标了它与"
-                        + "后端的关系。",
+                        + "构建的关系。",
                     "Saving only writes this .xcconfig file. The "
-                        + "current single-target backend does not feed "
-                        + "these settings to the real compiler yet: "
-                        + "deployment target, bundle ID, optimization "
-                        + "etc. still come from the project record and "
-                        + "Scheme, so editing here does not change the "
-                        + "next build. Each item notes its backend "
-                        + "relationship below."
+                        + "current version does not feed these settings "
+                        + "to the compiler yet: deployment target, "
+                        + "bundle ID, optimization etc. still come from "
+                        + "the project record and Scheme, so editing "
+                        + "here does not change the next build. Each "
+                        + "item notes how it relates to the build below."
                 ),
                 systemImage: "info.circle"
             )

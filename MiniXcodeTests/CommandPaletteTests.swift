@@ -17,6 +17,7 @@ final class CommandPaletteTests: XCTestCase {
         context.isSwiftFile = true
         context.isCodeFile = true
         context.isFormattableFile = true
+        context.supportsLineComments = true
         context.isCurrentFileDirty = true
         context.hasAnyDirtyFile = true
         context.isBuildIdle = true
