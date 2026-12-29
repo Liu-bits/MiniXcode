@@ -447,11 +447,8 @@ struct PrivacyManifestView: View {
             }
             if !entry.extraValues.isEmpty {
                 Text(s.t(
-                    "含表单不管的键：\(entry.extraValues.keys
-                        .sorted().joined(separator: "、"))，原样保留",
-                    "Has unmanaged keys kept as-is: \(entry
-                        .extraValues.keys.sorted()
-                        .joined(separator: ", "))"
+                    "含表单不管的键：\(entry.extraValues.keys.sorted().joined(separator: "、"))，原样保留",
+                    "Has unmanaged keys kept as-is: \(entry.extraValues.keys.sorted().joined(separator: ", "))"
                 ))
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -668,8 +665,7 @@ struct PrivacyManifestView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(entry.category).font(.subheadline)
                 Text(s.t(
-                    "不在内置目录里，理由：\(entry.reasons
-                        .joined(separator: "、"))，原样保留",
+                    "不在内置目录里，理由：\(entry.reasons.joined(separator: "、"))，原样保留",
                     "Not in the built-in catalog; reasons: "
                         + "\(entry.reasons.joined(separator: ", "))"
                         + ", kept as-is"

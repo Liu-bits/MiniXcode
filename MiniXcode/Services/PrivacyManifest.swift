@@ -1228,13 +1228,11 @@ public struct MXPrivacyManifestDocument: Equatable, Sendable {
                 guard let reason = category.reason(forCode: code)
                 else {
                     add(
-                        "理由代码 \(code) 不在「\(category
-                            .label(chinese: true))」的内置目录里，"
+                        "理由代码 \(code) 不在「\(category.label(chinese: true))」的内置目录里，"
                             + "原样保留，请按官方文档核对"
                             + "（代码写错类别会被审核拒）",
                         "Reason code \(code) is not in the built-in "
-                            + "catalog for \(category
-                                .label(chinese: false)); kept as-is, "
+                            + "catalog for \(category.label(chinese: false)); kept as-is, "
                             + "verify against Apple's documentation"
                     )
                     continue
@@ -1254,8 +1252,7 @@ public struct MXPrivacyManifestDocument: Equatable, Sendable {
         }
         if !otherKeys.isEmpty {
             add(
-                "文件里有表单不管的键（\(otherKeys
-                    .joined(separator: "、"))），原样保留",
+                "文件里有表单不管的键（\(otherKeys.joined(separator: "、"))），原样保留",
                 "The file has keys the form does not manage "
                     + "(\(otherKeys.joined(separator: ", "))); "
                     + "kept as-is"
