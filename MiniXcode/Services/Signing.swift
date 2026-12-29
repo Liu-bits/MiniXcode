@@ -205,9 +205,9 @@ public final class SigningManager: ObservableObject {
 
     public let isRealAppleServiceConnected = false
     public var serviceNotice: String {
-        "当前可用的签名链路是材料导入：导入证书（.cer/.crt/.p12）和描述文件"
-            + "（.mobileprovision）后，本机会解析名称、Team ID、Bundle ID 与到期时间，"
-            + "并复制到 App 沙盒供签名使用；不需要也不会保存 Apple ID 密码。"
+        "导入证书（.cer/.crt/.p12）和描述文件（.mobileprovision）后，"
+            + "App 会在本机解析名称、Team ID、Bundle ID 与到期时间并用于签名；"
+            + "不需要也不会保存 Apple ID 密码。"
     }
 
     public init(
