@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 独立文件窗口（iPad 多窗口）：一个窗口只编辑一个文件，
 /// 与工作区窗口共享同一编辑缓冲（FileNode 是同一份，
@@ -14,7 +15,7 @@ struct FileWindowView: View {
     let path: String
 
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.supportsMultipleScenes) private var supportsMultipleScenes
+    private var supportsMultipleScenes: Bool { UIApplication.shared.supportsMultipleScenes }
     @State private var currentLine: Int?
     @State private var jumpRequest: DefinitionJumpRequest?
     @State private var showOutline = false

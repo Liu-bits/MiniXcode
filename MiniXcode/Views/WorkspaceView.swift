@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// MiniXcode 工作区：还原官方 Xcode 布局，按 sizeClass + 宽度自适应。
@@ -24,7 +25,7 @@ struct WorkspaceView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.supportsMultipleScenes) private var supportsMultipleScenes
+    private var supportsMultipleScenes: Bool { UIApplication.shared.supportsMultipleScenes }
 
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var showConsole = true
