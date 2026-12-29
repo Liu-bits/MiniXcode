@@ -159,23 +159,15 @@ public struct RunDestination: Equatable, Sendable {
             return nil
         case .simulator:
             return chinese
-                ? "模拟器目标暂不支持：MiniXcode 在 iOS 沙盒里没有"
-                    + " CoreSimulator 服务，本机也只有真机 iPhoneOS.sdk，"
-                    + "编不出能在模拟器跑的包。请改选「我的 iPhone / "
-                    + "我的 iPad」真机目标构建 IPA 后侧载，或用 SwiftUI "
-                    + "预览看界面（本地解释渲染，非模拟器）。"
-                : "Simulator destination is not supported yet: MiniXcode "
-                    + "has no CoreSimulator service inside the iOS sandbox "
-                    + "and only extracts the device iPhoneOS.sdk. Pick a "
-                    + "physical-device destination and sideload the IPA, "
-                    + "or use SwiftUI preview (interpreted, not a simulator)."
+                ? "当前版本暂不支持模拟器目标，请改选「我的 iPhone / "
+                    + "我的 iPad」真机目标。"
+                : "Simulator destinations are not supported in this "
+                    + "version. Choose a physical-device target."
         case .unknown:
             return chinese
-                ? "目标设备「\(rawValue)」认不出：目前只能选"
-                    + "「我的 iPhone / 我的 iPad」真机目标，模拟器暂不支持。"
-                : "Unrecognized destination \"\(rawValue)\": only "
-                    + "physical-device targets are available; "
-                    + "the simulator is not supported yet."
+                ? "无法识别目标设备「\(rawValue)」，请改选真机目标。"
+                : "Unrecognized destination \"\(rawValue)\": "
+                    + "choose a physical-device target."
         }
     }
 
