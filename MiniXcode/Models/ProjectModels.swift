@@ -645,7 +645,7 @@ final class WorkspaceStore: ObservableObject {
         if let recentPath = recentItems.mostRecentFilePath(
             forProjectID: id
         ) {
-            restored = node(atPath: recentPath)
+            restored = self.node(atPath: recentPath)
             if restored == nil {
                 recentItems.removeFile(
                     projectID: id, relativePath: recentPath
@@ -1090,7 +1090,7 @@ final class WorkspaceStore: ObservableObject {
                 return false
             }
             reloadTree()
-            if let renamed = node(atPath: newPath) {
+            if let renamed = self.node(atPath: newPath) {
                 select(renamed)
             }
             log(.success, "已重命名为 \(trimmed)。")
@@ -1114,7 +1114,7 @@ final class WorkspaceStore: ObservableObject {
 
     @discardableResult
     func renameFile(atPath path: String, to newName: String) -> Bool {
-        guard let node = node(atPath: path) else { return false }
+        guard let node = self.node(atPath: path) else { return false }
         return renameNode(node, to: newName)
     }
 
@@ -1200,7 +1200,7 @@ final class WorkspaceStore: ObservableObject {
         if entry.projectID != loadedProjectID {
             selectProject(id: entry.projectID)
         }
-        guard let node = node(atPath: entry.relativePath) else {
+        guard let node = self.node(atPath: entry.relativePath) else {
             recentItems.removeFile(
                 projectID: entry.projectID,
                 relativePath: entry.relativePath
@@ -1289,7 +1289,7 @@ final class WorkspaceStore: ObservableObject {
         let candidate = result.candidate
         if candidate.isCurrentProject,
            candidate.projectID == loadedProjectID {
-            guard let node = node(atPath: candidate.relativePath)
+            guard let node = self.node(atPath: candidate.relativePath)
             else {
                 lastError = "文件 \(candidate.relativePath) "
                     + "已不在项目中。"
@@ -1376,7 +1376,7 @@ final class WorkspaceStore: ObservableObject {
                 relativePath: path,
                 content: content
             )
-            if existed, let node = node(atPath: path) {
+            if existed, let node = self.node(atPath: path) {
                 node.content = content
                 node.savedContent = content
                 objectWillChange.send()
@@ -1401,7 +1401,7 @@ final class WorkspaceStore: ObservableObject {
                 projectID: loadedProjectID, relativePaths: paths
             )
             reloadTree()
-            if let selectingPath, let node = node(atPath: selectingPath) {
+            if let selectingPath, let node = self.node(atPath: selectingPath) {
                 select(node)
             }
         } catch {
@@ -1428,7 +1428,7 @@ final class WorkspaceStore: ObservableObject {
                 from: set.contentsPath, to: newPath
             )
             reloadTree()
-            if let node = node(atPath: set.catalogPath) {
+            if let node = self.node(atPath: set.catalogPath) {
                 select(node)
             }
             log(.success, "已重命名为 \(newName)。")
@@ -1443,7 +1443,7 @@ final class WorkspaceStore: ObservableObject {
             return
         }
         guard !hasAssetCatalog else {
-            if let node = node(atPath: AssetCatalogService.defaultCatalogPath) {
+            if let node = self.node(atPath: AssetCatalogService.defaultCatalogPath) {
                 select(node)
             }
             return
@@ -1452,7 +1452,7 @@ final class WorkspaceStore: ObservableObject {
             guard writeProjectFile(path: file.path, content: file.content)
             else { return }
         }
-        if let node = node(atPath: AssetCatalogService.defaultCatalogPath) {
+        if let node = self.node(atPath: AssetCatalogService.defaultCatalogPath) {
             select(node)
         }
         log(.success, "已新建 Assets.xcassets（AppIcon + AccentColor）。")
@@ -1464,7 +1464,7 @@ final class WorkspaceStore: ObservableObject {
             return
         }
         if hasInfoPlist {
-            if let node = node(atPath: "Info.plist") { select(node) }
+            if let node = self.node(atPath: "Info.plist") { select(node) }
             return
         }
         let document = InfoPlistDocument.template(
@@ -1485,7 +1485,7 @@ final class WorkspaceStore: ObservableObject {
         if hasLocalizationCatalog {
             if let path = currentProject?.files.first(where: {
                 $0.relativePath.hasSuffix(".xcstrings")
-            })?.relativePath, let node = node(atPath: path) {
+            })?.relativePath, let node = self.node(atPath: path) {
                 select(node)
             }
             return
@@ -1532,7 +1532,7 @@ final class WorkspaceStore: ObservableObject {
             return
         }
         if let path = entitlementsPath {
-            if let node = node(atPath: path) { select(node) }
+            if let node = self.node(atPath: path) { select(node) }
             return
         }
         let path = EntitlementsDocument.defaultFileName(
@@ -1582,7 +1582,7 @@ final class WorkspaceStore: ObservableObject {
         // 不再重复添加一套；Live Activity 顺手补宿主开关。
         if let existingPath = ExtensionTemplateFactory
             .existingEntryPath(kind: kind, in: project.files) {
-            if let node = node(atPath: existingPath) {
+            if let node = self.node(atPath: existingPath) {
                 select(node)
             }
             log(.info, "\(kind.displayName) 已存在"
@@ -1596,7 +1596,7 @@ final class WorkspaceStore: ObservableObject {
             plan: plan, existingPaths: existingPaths
         )
         if addition.alreadyExists {
-            if let node = node(atPath: plan.mainSourcePath) {
+            if let node = self.node(atPath: plan.mainSourcePath) {
                 select(node)
             }
             log(.info, "\(kind.displayName) 已存在"
@@ -1659,7 +1659,7 @@ final class WorkspaceStore: ObservableObject {
         saveAllDirty()
         if let existingPath = MacCatalystTemplateFactory
             .existingSupportPath(in: project.files) {
-            if let node = node(atPath: existingPath) {
+            if let node = self.node(atPath: existingPath) {
                 select(node)
             }
             log(.info, "Mac Catalyst 适配已存在"
@@ -1732,7 +1732,7 @@ final class WorkspaceStore: ObservableObject {
         saveAllDirty()
         if let existingPath = VisionOSTemplateFactory
             .existingSupportPath(in: project.files) {
-            if let node = node(atPath: existingPath) {
+            if let node = self.node(atPath: existingPath) {
                 select(node)
             }
             log(.info, "visionOS 适配已存在"
@@ -1828,7 +1828,7 @@ final class WorkspaceStore: ObservableObject {
         saveAllDirty()
         if let existingPath = DataStoreTemplateFactory
             .existingPath(kind: kind, in: project.files) {
-            if let node = node(atPath: existingPath) {
+            if let node = self.node(atPath: existingPath) {
                 select(node)
             }
             log(.info, "\(kind.displayName) 已存在"
@@ -1915,7 +1915,7 @@ final class WorkspaceStore: ObservableObject {
             if writeProjectFile(path: "Info.plist", content: content) {
                 if let selectedPath,
                    selectedFile?.relativePath != selectedPath,
-                   let node = node(atPath: selectedPath) {
+                   let node = self.node(atPath: selectedPath) {
                     select(node)
                 }
                 if let note = merged.note { log(.success, note) }
