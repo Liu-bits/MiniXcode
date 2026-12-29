@@ -10,6 +10,31 @@ workflows:
         script: |
           brew install xcodegen
           xcodegen generate
+      - name: Run unit tests
+        script: |
+          set -euo pipefail
+          mkdir -p build
+          SIM_ID=$(xcrun simctl list devices available | grep -E 'iPhone' | head -1 | grep -Eo '[0-9A-Fa-f-]{36}' | head -1) || true
+          echo "Simulator ID: $SIM_ID"
+          if [ -z "$SIM_ID" ]; then
+            echo "No available iPhone simulator found" >&2
+            exit 1
+          fi
+          rm -rf build/TestResults.xcresult
+          set +e
+          xcodebuild test \
+            -project MiniXcode.xcodeproj \
+            -scheme MiniXcode \
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
+            -resultBundlePath build/TestResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO 2>&1 | tee build/test.log
+          STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ "$STATUS" -ne 0 ]; then
+            grep -E "(error:|failed|XCTAssert|Testing failed|TEST FAILED)" build/test.log | head -60 || true
+            exit "$STATUS"
+          fi
       - name: Build unsigned
         script: |
           xcodebuild -project MiniXcode.xcodeproj -scheme MiniXcode -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
