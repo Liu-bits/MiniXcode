@@ -409,7 +409,7 @@ final class AssetsInfoLocalizationTests: XCTestCase {
         XCTAssertFalse(result.resources.contains {
             $0.path.contains(".xcassets")
         })
-        XCTAssertTrue(result.notes.contains { $0.contains("actool 未接入") })
+        XCTAssertTrue(result.notes.contains { $0.contains("当前版本暂不打包") })
     }
 
     func testMaterializeRejectsBrokenInfoPlist() throws {

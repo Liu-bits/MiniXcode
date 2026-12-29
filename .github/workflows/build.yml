@@ -1,15 +1,15 @@
 name: Build IPA
 
-# MiniXcode（仓库 mini-xcode）：编译 + 测试 + 未签名 IPA；
+# MiniXcode：编译 + 功能测试 + 未签名 IPA；
 # 打 v* tag 时同时发 GitHub Release 附 IPA，安装用侧载工具。
 on:
   push:
-    branches: [main]
+    branches: [main, dev, "freebuff/**"]
     tags: ["v*"]
   workflow_dispatch:
 
 concurrency:
-  group: mini-xcode-build
+  group: mini-xcode-build-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -37,15 +37,38 @@ jobs:
 
       - name: Run unit tests
         run: |
+          set -o pipefail
+          mkdir -p build
           SIM_ID=$(xcrun simctl list devices available | grep -E 'iPhone' | head -1 | grep -Eo '[0-9A-Fa-f-]{36}' | head -1)
           echo "Simulator ID: $SIM_ID"
           test -n "$SIM_ID"
+          rm -rf build/TestResults.xcresult
+          set +e
           xcodebuild test \
             -project MiniXcode.xcodeproj \
             -scheme MiniXcode \
             -destination "platform=iOS Simulator,id=$SIM_ID" \
+            -resultBundlePath build/TestResults.xcresult \
             CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO
+            CODE_SIGNING_REQUIRED=NO 2>&1 | tee build/test.log
+          STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ "$STATUS" -ne 0 ]; then
+            # GitHub 注解是公开可读的，把失败用例/编译错误打进去，
+            # 不用登录也能从 API 看到失败原因。
+            grep -E "(error:|failed|XCTAssert|Testing failed|TEST FAILED)" build/test.log | head -60 | while IFS= read -r line; do
+              echo "::error::${line//$'\r'/}"
+            done
+            if [ -d build/TestResults.xcresult ]; then
+              xcrun xcresulttool get test-results summary --path build/TestResults.xcresult --format json > build/test-summary.json 2>/dev/null || true
+              if [ -s build/test-summary.json ]; then
+                cat build/test-summary.json | head -c 3000 | while IFS= read -r line; do
+                  echo "::error::summary ${line}"
+                done
+              fi
+            fi
+            exit "$STATUS"
+          fi
 
       - name: Build unsigned app
         run: |

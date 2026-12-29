@@ -160,7 +160,7 @@ public enum VisionOSTemplateFactory {
                     + " 编译时不取。给现有项目添加后，还须把"
                     + " VisionOSImmersiveScene() 手动加进"
                     + " @main App 的 body，沉浸空间才存在。",
-                "MiniXcode 只能构建 iOS 版 IPA：槽位没有"
+                "MiniXcode 只能构建 iOS 版 IPA：本机没有"
                     + " XROS.sdk、不能编 visionOS 切片，也"
                     + "不能在本机运行/调试 visionOS 版，IPA"
                     + " 里不含 visionOS 版。visionOS 版须在"
@@ -397,7 +397,7 @@ public enum VisionOSTemplateFactory {
         ```
 
         5. 在资源目录里补 visionOS 分层 App 图标
-           （MiniXcode 只有 iPhone/iPad 槽位，iOS 图标
+           （MiniXcode 只有 iPhone/iPad 图标位，iOS 图标
            不能替代）；检查 Info.plist 里方向等 iOS
            专属键在 visionOS 下的取舍。
         6. 目的地选 Apple Vision Pro 模拟器（或已配对

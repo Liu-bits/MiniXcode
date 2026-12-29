@@ -141,13 +141,12 @@ final class DestinationArchiveTests: XCTestCase {
         )
         let simulator = RunDestination(storageValue: "模拟器")
             .buildBlocker()
-        XCTAssertTrue(simulator?.contains("CoreSimulator") == true)
-        XCTAssertTrue(simulator?.contains("iPhoneOS.sdk") == true)
-        XCTAssertTrue(simulator?.contains("预览") == true)
+        XCTAssertTrue(simulator?.contains("模拟器目标") == true)
+        XCTAssertTrue(simulator?.contains("我的 iPhone") == true)
         let unknown = RunDestination(storageValue: "手表")
             .buildBlocker()
         XCTAssertTrue(unknown?.contains("手表") == true)
-        XCTAssertTrue(unknown?.contains("模拟器暂不支持") == true)
+        XCTAssertTrue(unknown?.contains("无法识别目标设备") == true)
     }
 
     func testDestinationGuideSections() {
@@ -161,18 +160,18 @@ final class DestinationArchiveTests: XCTestCase {
             XCTAssertFalse(section.bodyZH.isEmpty)
             XCTAssertFalse(section.bodyEN.isEmpty)
         }
-        // 占位页必须说清：起不了模拟器、只有真机 SDK、替代路径。
+        // 模拟器说明必须说清：起不了模拟器、只有真机 SDK、替代路径。
         let simulatorText = simulator.map(\.bodyZH).joined()
         XCTAssertTrue(simulatorText.contains("CoreSimulator"))
         XCTAssertTrue(simulatorText.contains("iPhoneOS.sdk"))
         XCTAssertTrue(simulatorText.contains("SwiftUI 预览"))
         XCTAssertTrue(simulatorText.contains("侧载"))
-        // 真机说明必须说清：标签非配对、iPhone/iPad 只影响记录、IPA 侧载。
+        // 真机说明必须说清：真机架构、iPhone/iPad 通用、IPA 侧载。
         let physicalText = physical.map(\.bodyZH).joined()
-        XCTAssertTrue(physicalText.contains("不是已配对"))
+        XCTAssertTrue(physicalText.contains("arm64"))
         XCTAssertTrue(physicalText.contains("UIDeviceFamily"))
         XCTAssertTrue(physicalText.contains("IPA"))
-        XCTAssertTrue(physicalText.contains("不能直接"))
+        XCTAssertTrue(physicalText.contains("侧载"))
     }
 
     func testSchemeValidationRejectsSimulatorDestination() {
@@ -182,7 +181,7 @@ final class DestinationArchiveTests: XCTestCase {
         XCTAssertFalse(scheme.isValid)
         XCTAssertTrue(
             scheme.validationIssues().contains {
-                $0.contains("模拟器目标暂不支持")
+                $0.contains("模拟器目标") && $0.contains("我的 iPhone")
             }
         )
         scheme.destination = "我的 iPad"
@@ -555,8 +554,8 @@ final class DestinationArchiveTests: XCTestCase {
         let record = try XCTUnwrap(coordinator.lastRecord)
         XCTAssertFalse(record.succeeded)
         XCTAssertTrue(
-            record.failureMessage?.contains("模拟器目标暂不支持") == true,
-            "失败原因应明说模拟器暂不支持：\(record.failureMessage ?? "nil")"
+            record.failureMessage?.contains("模拟器目标") == true,
+            "失败原因应说明模拟器目标不可用：\(record.failureMessage ?? "nil")"
         )
         XCTAssertTrue(coordinator.artifacts.isEmpty)
         XCTAssertTrue(coordinator.archives.isEmpty)

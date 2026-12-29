@@ -40,11 +40,11 @@ public enum CompilerBridgeError: Error, Equatable, LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .backendNotLinked(let name, let detail):
-            return "编译器后端未接入（\(name)）：\(detail)。当前版本还不能真编译，不会生成假产物"
+            return "当前版本暂不支持本机编译（\(name)）：\(detail)。不会生成 IPA"
         case .capabilityMissing(let name, let capability):
-            return "编译器后端 \(name) 不支持：\(capability)"
+            return "当前编译器（\(name)）不支持：\(capability)"
         case .slotNotReady(let kind, let state):
-            return "\(kind.displayName) 槽位未就绪（\(state)），请先上传 Xcode .aea/.xip 填充槽位"
+            return "工具链未就绪：\(kind.displayName)（\(state)），请先在工具链页导入 Xcode .aea/.xip"
         case .invalidRequest(let detail):
             return "编译请求不合法：\(detail)"
         case .sourceMissing(let path):
@@ -343,7 +343,7 @@ public struct CompileRequest: Equatable, Sendable {
             }
             guard slot.resolvedURL(under: slotRootURL) != nil else {
                 throw CompilerBridgeError.slotNotReady(
-                    kind: kind, stateDescription: "槽位路径未登记或不安全"
+                    kind: kind, stateDescription: "工具链路径未登记或不安全"
                 )
             }
         }
@@ -512,13 +512,13 @@ public protocol CompilerBackend: Sendable {
 public struct UnavailableCompilerBackend: CompilerBackend {
     public init() {}
 
-    public var name: String { "未接入的编译器后端" }
+    public var name: String { "内置编译器" }
     public var capabilities: CompilerCapabilities { .unavailable }
 
     private var notLinkedError: CompilerBridgeError {
         .backendNotLinked(
             backendName: name,
-            detail: "Swift 编译器、链接器与签名器内部库尚未链入 MiniXcode"
+            detail: "Swift 编译器、链接器与签名组件尚未随 App 提供"
         )
     }
 
@@ -566,7 +566,7 @@ public enum CompilerPipelineState: Equatable, Sendable {
     public var displayText: String {
         switch self {
         case .idle: return "待命"
-        case .validatingSlots: return "校验槽位"
+        case .validatingSlots: return "校验工具链"
         case .compiling: return "编译中"
         case .linking: return "链接中"
         case .bundling: return "组装 App 包"

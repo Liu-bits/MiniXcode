@@ -207,7 +207,11 @@ final class ExtractionProgressReporter {
     func shouldReport(fraction: Double) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard fraction - lastFraction >= 0.01 || fraction >= 1 else { return false }
+        // 进度单调：1.0 只报一次，避免末尾零字节条目反复刷新主线程。
+        guard fraction > lastFraction else { return false }
+        guard fraction - lastFraction >= 0.01 || fraction >= 1 else {
+            return false
+        }
         lastFraction = fraction
         return true
     }
@@ -362,6 +366,8 @@ final class WorkspaceStore: ObservableObject {
     /// 文件选择器给的地址读不到时，复制到临时目录的副本。
     private var archiveTemporaryURL: URL?
     private var extractionCancellation: CancellationFlag?
+    /// 重新提取前的工具链状态：取消时恢复，不丢原来已就绪的工具链。
+    private var slotsBeforeExtraction: [ArchiveSlot]?
     private var lastDebuggerEventCount = 0
 
     init(
@@ -400,11 +406,12 @@ final class WorkspaceStore: ObservableObject {
         loadSigningSlots()
         subscribe()
         syncSigningSlot()
+        syncSigningSessionFromImportedMaterials()
         let assessment = signingManager.checkRenewal()
         if assessment.shouldRemindNow {
             log(.warning, assessment.message)
         }
-        log(.info, "MiniXcode 已就绪。导入 Xcode 的 .aea / .xip 并提取后，工具链槽位才会就绪。")
+        log(.info, "MiniXcode 已就绪。导入 .aea / .xip 安装包后会自动提取工具链。")
     }
 
     static func defaultToolchainRoot() -> URL {
@@ -474,10 +481,12 @@ final class WorkspaceStore: ObservableObject {
             .store(in: &cancellables)
 
         // 签名材料变化 → 同步 signingTools 槽位 + 持久化登记（只存元数据）。
+        // @Published 在 willSet 发新值，此时 signingManager.slots 还是旧值，
+        // 必须用 sink 收到的新数组判断就绪，否则槽位永远慢一拍。
         signingManager.$slots
-            .sink { [weak self] _ in
-                self?.syncSigningSlot()
-                self?.persistSigningSlots()
+            .sink { [weak self] slots in
+                self?.syncSigningSlot(slots: slots)
+                self?.persistSigningSlots(slots: slots)
             }
             .store(in: &cancellables)
 
@@ -1821,7 +1830,7 @@ final class WorkspaceStore: ObservableObject {
             )
             log(.success, "已添加包依赖 \(dependency.name)"
                 + "（\(dependency.requirement.displayText)）。"
-                + "编译器内部库未接入前只登记，不下载、不链接。")
+                + "当前版本只登记与校验，不下载、不链接。")
             return nil
         } catch {
             log(.error, error.localizedDescription)
@@ -2089,18 +2098,27 @@ final class WorkspaceStore: ObservableObject {
     var toolchainReady: Bool { readiness.canCompile }
 
     /// 签名材料组装成流水线要的 SigningIdentity。
-    /// SigningManager 只登记元数据（无描述文件实体），所以
-    /// provisioningProfileURL 为 nil；证书/描述文件没齐或没团队 ID
-    /// 时返回 nil，由构建页的「允许未签名」决定是否继续。
+    /// 证书/描述文件没齐或没团队 ID 时返回 nil，由构建页的
+    /// 「允许未签名」决定是否继续；描述文件实体在沙盒里时一并传入。
     var signingIdentity: SigningIdentity? {
         guard signingReady else { return nil }
         let certificate = signingManager.slot(for: .certificate)
         let profile = signingManager.slot(for: .provisioningProfile)
         guard let teamID = profile.teamID ?? certificate.teamID,
               !teamID.isEmpty else { return nil }
+        // 描述文件导入时已复制进沙盒 Signing/；存在就把实体路径交给
+        // 打包步骤嵌入 embedded.mobileprovision。
+        var profileURL: URL?
+        if let fileName = profile.fileName, !fileName.isEmpty {
+            let candidate = signingFilesDirectory
+                .appendingPathComponent(fileName)
+            if FileManager.default.fileExists(atPath: candidate.path) {
+                profileURL = candidate
+            }
+        }
         return SigningIdentity(
             teamIdentifier: teamID,
-            provisioningProfileURL: nil,
+            provisioningProfileURL: profileURL,
             certificateLabel: certificate.displayName.isEmpty
                 ? nil : certificate.displayName
         )
@@ -2377,15 +2395,15 @@ final class WorkspaceStore: ObservableObject {
         } else if testRunner.selectedTests.isEmpty {
             message = "没有勾选任何用例，先勾选要运行的测试。"
         } else if !toolchainReady {
-            message = "工具链槽位未就绪（\(readySlotCount)/\(archiveSlots.count)），"
-                + "先在「工具链槽位」页导入 Xcode 安装包并提取。"
+            message = "工具链未就绪，"
+                + "先在「工具链」页导入 Xcode 安装包并提取。"
         } else if !build.capabilities.canCompileSwift {
             message = "已勾选 \(testRunner.selectedTests.count) 个用例，"
-                + "但编译器内部库未接入（\(build.backendName)："
-                + "\(build.capabilities.detail)），无法在本机编译运行测试。"
+                + "但当前版本暂不支持本机编译运行测试（\(build.backendName)："
+                + "\(build.capabilities.detail)）。"
                 + "可把 Xcode / GitHub Actions 的测试日志粘贴导入看结果。"
         } else {
-            message = "测试执行后端尚未接入，无法在本机运行；"
+            message = "当前版本暂不支持本机运行测试；"
                 + "可粘贴测试日志导入结果。"
         }
         log(.warning, message)
@@ -2501,7 +2519,7 @@ final class WorkspaceStore: ObservableObject {
             stop()
         case "b", "breakpoint", "breakpoints":
             if debugger.breakpoints.isEmpty {
-                log(.info, "没有断点。在编辑器左侧槽位点击添加。")
+                log(.info, "没有断点。在编辑器行号左侧点击即可添加。")
             } else {
                 for breakpoint in debugger.breakpoints {
                     log(.debug, "\(breakpoint.filePath):\(breakpoint.line)"
@@ -2521,13 +2539,25 @@ final class WorkspaceStore: ObservableObject {
     // MARK: 签名（SigningManager 为真相源）
 
     var signingReady: Bool {
-        signingManager.installedSlots.count == SigningSlotKind.allCases.count
-            && signingManager.slots.allSatisfy {
-                let status = $0.status(
-                    now: Date(), isPaidDeveloper: signingManager.loginState.isPaidDeveloper
-                )
-                return status == .valid || status == .expiringSoon
-            }
+        Self.isSigningReady(
+            slots: signingManager.slots,
+            isPaidDeveloper: signingManager.loginState.isPaidDeveloper
+        )
+    }
+
+    private static func isSigningReady(
+        slots: [SigningSlot], isPaidDeveloper: Bool
+    ) -> Bool {
+        let installed = slots.filter(\.isInstalled)
+        guard installed.count == SigningSlotKind.allCases.count else {
+            return false
+        }
+        return installed.allSatisfy {
+            let status = $0.status(
+                now: Date(), isPaidDeveloper: isPaidDeveloper
+            )
+            return status == .valid || status == .expiringSoon
+        }
     }
 
     /// 只收邮箱、不收密码；真服务未接入时如实返回失败原因。
@@ -2544,7 +2574,7 @@ final class WorkspaceStore: ObservableObject {
 
     func signOut() {
         signingManager.signOut()
-        log(.info, "已退出 Apple ID 登录状态。")
+        log(.info, "已清除本机签名会话。")
     }
 
     // MARK: 签名材料导入/移除（证书 .cer/.p12、描述文件 .mobileprovision）
@@ -2562,16 +2592,16 @@ final class WorkspaceStore: ObservableObject {
         do {
             try signingManager.loadSlots(from: data)
         } catch {
-            log(.warning, "签名材料登记读取失败，已按空槽位启动：\(error.localizedDescription)")
+            log(.warning, "签名材料登记读取失败，已按未导入启动：\(error.localizedDescription)")
         }
     }
 
-    private func persistSigningSlots() {
+    private func persistSigningSlots(slots: [SigningSlot]? = nil) {
         do {
             try FileManager.default.createDirectory(
                 at: toolchainRoot, withIntermediateDirectories: true
             )
-            try signingManager.encodeSlots().write(
+            try signingManager.encodeSlots(slots ?? signingManager.slots).write(
                 to: signingSlotsURL, options: [.atomic]
             )
         } catch {
@@ -2584,6 +2614,7 @@ final class WorkspaceStore: ObservableObject {
     /// 把原因放进 lastError，不登记假材料。
     @discardableResult
     func importSigningMaterial(url: URL) -> String? {
+        lastError = nil
         let granted = url.startAccessingSecurityScopedResource()
         defer {
             if granted { url.stopAccessingSecurityScopedResource() }
@@ -2592,9 +2623,20 @@ final class WorkspaceStore: ObservableObject {
         do {
             data = try Data(contentsOf: url)
         } catch {
-            lastError = "读取文件失败：\(error.localizedDescription)"
-            log(.error, lastError ?? "")
-            return nil
+            // LiveContainer 等环境下选择器给的地址可能直接读不到，
+            // 再试一次复制到临时目录读取。
+            let temp = FileManager.default.temporaryDirectory.appendingPathComponent(
+                "mx-signing-\(UUID().uuidString).\(url.pathExtension)"
+            )
+            defer { try? FileManager.default.removeItem(at: temp) }
+            if (try? FileManager.default.copyItem(at: url, to: temp)) != nil,
+               let copied = try? Data(contentsOf: temp) {
+                data = copied
+            } else {
+                lastError = "读取文件失败：\(error.localizedDescription)"
+                log(.error, lastError ?? "")
+                return nil
+            }
         }
         switch signingManager.importMaterial(
             data: data, fileName: url.lastPathComponent
@@ -2642,16 +2684,14 @@ final class WorkspaceStore: ObservableObject {
         let certificate = signingManager.slot(for: .certificate)
         let profile = signingManager.slot(for: .provisioningProfile)
         guard certificate.isInstalled, profile.isInstalled else {
-            if signingManager.loginState.isSignedIn {
-                signingManager.signOut()
-            }
+            signingManager.signOut()
             return
         }
         let teamID = profile.teamID ?? certificate.teamID
-        let name = profile.displayName.isEmpty
-            ? (certificate.displayName.isEmpty ? "本机签名材料" : certificate.displayName)
-            : profile.displayName
-        let email = profile.bundleIdentifier.map { "\(name)（\($0)）" } ?? name
+        let subject = certificate.displayName.isEmpty
+            ? (profile.displayName.isEmpty ? "本机签名材料" : profile.displayName)
+            : certificate.displayName
+        let email = teamID.map { "\(subject)（Team \($0)）" } ?? subject
         let isPaid: Bool
         if let issued = profile.issuedAt, let expires = profile.expiresAt {
             let days = expires.timeIntervalSince(issued) / 86400
@@ -2659,9 +2699,17 @@ final class WorkspaceStore: ObservableObject {
         } else {
             isPaid = false
         }
-        signingManager.recordExternallyVerifiedSession(
-            email: email, teamID: teamID, isPaidDeveloper: isPaid
-        )
+        if Self.isSigningReady(
+            slots: signingManager.slots, isPaidDeveloper: isPaid
+        ) {
+            signingManager.recordExternallyVerifiedSession(
+                email: email, teamID: teamID, isPaidDeveloper: isPaid
+            )
+        } else {
+            signingManager.recordExpiredSession(email: email)
+        }
+        // 付费/免费身份会影响推导出的到期时间，会话更新后重算一次。
+        syncSigningSlot()
     }
 
     // MARK: GitHub 仓库导入（与 PocketCommit 打通）
@@ -3099,9 +3147,12 @@ final class WorkspaceStore: ObservableObject {
     /// 证书+描述文件都装好且未过期 → signingTools 槽位就绪。
     /// 材料只登记元数据（SigningManager），不落文件，所以该槽位
     /// 不做 verifyOnDisk，重启后由本方法重新同步。
-    private func syncSigningSlot() {
+    private func syncSigningSlot(slots: [SigningSlot]? = nil) {
         let current = ArchiveSlotCatalog.slot(.signingTools, in: archiveSlots)
-        let ready = signingReady
+        let ready = Self.isSigningReady(
+            slots: slots ?? signingManager.slots,
+            isPaidDeveloper: signingManager.loginState.isPaidDeveloper
+        )
         guard (current?.isReady ?? false) != ready else { return }
         let slot = ArchiveSlot(
             kind: .signingTools,
@@ -3109,8 +3160,8 @@ final class WorkspaceStore: ObservableObject {
             sourceFormat: current?.sourceFormat ?? .unknown,
             installedAt: ready ? Date() : nil,
             notes: ready
-                ? "证书与描述文件已在签名管理器登记"
-                : "在「槽位」页签名区登录并安装证书/描述文件"
+                ? "证书与描述文件已导入签名管理器"
+                : "在「工具链」页签名区导入证书与描述文件"
         )
         archiveSlots = ArchiveSlotCatalog.applying(slot, to: archiveSlots)
         saveManifest()
@@ -3145,7 +3196,7 @@ final class WorkspaceStore: ObservableObject {
             guard slot.isReady, slot.kind != .signingTools,
                   !slot.verifyOnDisk(under: root) else { return slot }
             var downgraded = slot
-            downgraded.state = .stale(reason: "登记的槽位文件不在磁盘上，请重新提取")
+            downgraded.state = .stale(reason: "已提取的文件不在本机，请重新提取")
             return downgraded
         }
     }
@@ -3160,7 +3211,7 @@ final class WorkspaceStore: ObservableObject {
         do {
             try manifest.write(to: manifestURL)
         } catch {
-            log(.warning, "槽位 manifest 保存失败：\(error.localizedDescription)")
+            log(.warning, "工具链记录保存失败：\(error.localizedDescription)")
         }
     }
 
@@ -3171,7 +3222,7 @@ final class WorkspaceStore: ObservableObject {
     // MARK: 安装包导入（XcodeArchive.inspect 真解析）
 
     /// 选文件后调用：后台真解析文件头/TOC/segment 表（不看扩展名猜），
-    /// 结果进 archiveInfo + extractionPlan 展示；失败如实报错。
+    /// 解析成功后自动开始提取 iPhoneOS.sdk；失败如实报错。
     func importArchive(url: URL) {
         guard !archiveState.isBusy else {
             lastError = "正在处理上一个安装包，请等它完成或先取消。"
@@ -3181,9 +3232,9 @@ final class WorkspaceStore: ObservableObject {
         guard ext == "aea" || ext == "xip" else {
             let message = "请选择 Xcode 的 .aea 或 .xip 安装包，当前文件是 .\(ext.isEmpty ? "（无扩展名）" : ext)。"
             archiveState = .failed(message: message)
-            lastError = message
             return
         }
+        lastError = nil
         releaseArchiveAccess()
         archiveInfo = nil
         extractionPlan = nil
@@ -3201,9 +3252,10 @@ final class WorkspaceStore: ObservableObject {
                 if archiveAccessGranted { url.stopAccessingSecurityScopedResource() }
                 archiveAccessGranted = false
             } else {
-                let message = "打不开「\(url.lastPathComponent)」：文件选择器没有给读取权限。"
+                let message = "打不开「\(url.lastPathComponent)」："
+                    + "文件选择器没有给读取权限，或临时空间不足。"
                 archiveState = .failed(message: message)
-                lastError = message
+                log(.error, message)
                 releaseArchiveAccess()
                 return
             }
@@ -3231,13 +3283,12 @@ final class WorkspaceStore: ObservableObject {
             extractionPlan = XcodeArchive.makeExtractionPlan(info: info)
             archiveState = .inspected
             log(.success, "解析完成：\(info.summary)")
-            for warning in info.warnings {
-                log(.warning, warning)
-            }
+            // 用户选中安装包就立即开始提取，不再多一步确认；
+            // 提取可取消，进度与取消按钮在工具链页。
+            extractArchive()
         case .failure(let failure):
             let message = failure.message
             archiveState = .failed(message: message)
-            lastError = "安装包解析失败：\(message)"
             log(.error, "安装包解析失败：\(message)")
             releaseArchiveAccess()
             archiveURL = nil
@@ -3275,14 +3326,16 @@ final class WorkspaceStore: ObservableObject {
         guard !archiveState.isBusy else { return }
         let flag = CancellationFlag()
         extractionCancellation = flag
+        lastError = nil
         archiveState = .extracting(fraction: 0, currentPath: "扫描内层条目…")
+        slotsBeforeExtraction = archiveSlots
         for kind in [ArchiveSlotKind.sdk, .frameworks, .swiftStandardLibrary] {
             updateSlot(ArchiveSlot(
                 kind: kind, state: .extracting(progress: 0),
                 sourceArchiveName: info.fileName, sourceFormat: info.format
             ))
         }
-        log(.info, "开始提取 \(info.fileName) 的 iPhoneOS.sdk 到槽位（其余部分只计数不落盘）…")
+        log(.info, "开始提取 \(info.fileName) 的 iPhoneOS.sdk（其余部分只计数不落盘）…")
         let root = toolchainRoot
         let reporter = ExtractionProgressReporter()
         let store = self
@@ -3327,6 +3380,8 @@ final class WorkspaceStore: ObservableObject {
         info: XcodeArchiveInfo
     ) {
         extractionCancellation = nil
+        let previousSlots = slotsBeforeExtraction
+        slotsBeforeExtraction = nil
         switch result {
         case .success(let report):
             let probed = ArchiveSlotCatalog.probeInstalledPaths(under: toolchainRoot)
@@ -3349,7 +3404,7 @@ final class WorkspaceStore: ObservableObject {
                 )
                 if probed[kind] == nil || !slot.verifyOnDisk(under: toolchainRoot) {
                     slot.state = .failed(
-                        reason: "提取完成但标志文件未找到，槽位不算就绪"
+                        reason: "提取完成但关键文件未找到，工具链不算就绪"
                     )
                 }
                 updateSlot(slot)
@@ -3358,12 +3413,22 @@ final class WorkspaceStore: ObservableObject {
             archiveState = .inspected
             log(.success, "提取完成：\(report.extractedFileCount) 个文件，"
                 + "\(ByteCountFormatter.string(fromByteCount: Int64(report.extractedByteCount), countStyle: .file))，"
-                + "跳过 \(report.skippedCount) 条。\(readiness.summary)。")
+                + "跳过 \(report.skippedCount) 条。")
             for warning in report.warnings {
                 log(.warning, warning)
             }
         case .failure(let failure):
             let message = failure.message
+            if message.contains("已取消") {
+                if let previousSlots {
+                    archiveSlots = previousSlots
+                    syncSigningSlot()
+                }
+                saveManifest()
+                archiveState = archiveInfo == nil ? .idle : .inspected
+                log(.info, "提取已取消，已保留原有工具链状态。")
+                return
+            }
             for kind in [ArchiveSlotKind.sdk, .frameworks, .swiftStandardLibrary] {
                 updateSlot(ArchiveSlot(
                     kind: kind,
@@ -3374,14 +3439,13 @@ final class WorkspaceStore: ObservableObject {
             }
             saveManifest()
             archiveState = .failed(message: message)
-            lastError = "提取失败：\(message)"
             log(.error, "提取失败：\(message)")
         }
     }
 
     func cancelExtraction() {
         extractionCancellation?.cancel()
-        log(.warning, "正在取消提取…")
+        log(.info, "正在取消提取…")
     }
 
     /// 清空已提取的工具链文件与 manifest（签名材料登记不受影响）。
@@ -3407,6 +3471,6 @@ final class WorkspaceStore: ObservableObject {
         syncSigningSlot()
         saveManifest()
         archiveState = archiveInfo == nil ? .idle : .inspected
-        log(.info, "已清空提取的工具链槽位。")
+        log(.info, "已清空提取的工具链文件。")
     }
 }

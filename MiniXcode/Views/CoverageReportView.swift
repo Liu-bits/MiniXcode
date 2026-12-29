@@ -534,13 +534,13 @@ struct CoverageReportPane: View {
 
     private var honestText: String {
         s.t(
-            "诚实边界：iOS 沙盒读不到 Mac 上 Xcode 的 "
+            "说明：iOS 沙盒读不到 Mac 上 Xcode 的 "
                 + "DerivedData / .xcresult，MiniXcode 也没有本地"
                 + "测试后端，不能跑测试生成覆盖率——这里只解析"
                 + "你导入的导出文件。数字以报告原值为准，缺字段"
                 + "时推导并在「解析提示」里说明；LLVM 函数行数"
                 + "由 regions 推导，是近似值。",
-            "Honest limits: the iOS sandbox cannot read Xcode's "
+            "Note: the iOS sandbox cannot read Xcode's "
                 + "DerivedData / .xcresult on a Mac, and MiniXcode "
                 + "has no local test backend to run tests and "
                 + "generate coverage — this page only parses the "

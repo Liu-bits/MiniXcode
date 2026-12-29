@@ -1900,7 +1900,7 @@ extension PreviewParser {
         // 未知视图：占位框，尾随闭包子内容照常渲染在框内。
         let kids = trailing.main.map { interpretClosure($0) } ?? []
         if name.first?.isUppercase == true {
-            diagnose("\(name) 不在预览子集内，显示占位框。")
+            diagnose("\(name) 暂不支持实时预览，显示空白框。")
             return .unsupported(
                 name: name, reason: "不在预览子集内",
                 children: kids, PreviewStyle()

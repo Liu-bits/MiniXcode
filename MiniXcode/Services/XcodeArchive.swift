@@ -2272,13 +2272,13 @@ extension XcodeArchive {
         steps.append(ArchiveExtractionStep(
             kind: .writeFiles,
             title: "写出 SDK 文件树",
-            detail: "落盘为 <槽位根目录>/\(filter.requiredComponent)/...，保留符号链接与权限位",
+            detail: "落盘到工具链目录/\(filter.requiredComponent)/...，保留符号链接与权限位",
             estimatedByteCount: nil
         ))
         steps.append(ArchiveExtractionStep(
             kind: .verifySDK,
             title: "核对 SDK 版本",
-            detail: "读 iPhoneOS.sdk/SDKSettings.json 的 Version/Build 填槽位登记，不从文件名猜版本",
+            detail: "读 iPhoneOS.sdk/SDKSettings.json 的 Version/Build 登记 SDK 版本，不从文件名猜版本",
             estimatedByteCount: nil
         ))
 
@@ -2421,7 +2421,7 @@ extension XcodeArchive {
                     + "已按原样重建；使用时注意它们可能指向不存在的 Mac 路径"
             )
         }
-        warnings.append("签名工具槽位不在 iPhoneOS.sdk 内，本次提取后仍为空，需另行填充签名材料")
+        warnings.append("签名材料不在 iPhoneOS.sdk 内，本次提取后仍需在签名区导入证书与描述文件")
 
         return ArchiveExtractionReport(
             destinationPath: destinationRoot.path,

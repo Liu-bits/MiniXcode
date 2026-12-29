@@ -415,8 +415,7 @@ extension SigningManager {
                 case .success(let slot):
                     return .success(SigningImportOutcome(
                         slot: slot,
-                        message: "已登记 .p12 证书文件（加密包，未收集密码，"
-                            + "到期时间未知；真正签名时还需输入其密码，该环节尚未接入）"
+                        message: "已登记 .p12 证书文件（加密包，到期时间未知）"
                     ))
                 case .failure:
                     return .failure(.invalidDates)

@@ -102,13 +102,13 @@ private struct PackageDependenciesPane: View {
             }
             Section {
                 Text(s.t(
-                    "诚实边界：包依赖现在只登记、校验并生成清单片段；"
-                        + "编译器内部库未接入前不会下载源码、不会链接进 IPA，"
-                        + "构建日志会明说有几个包未参与编译。",
-                    "Note: dependencies are recorded and validated only. "
-                        + "Until the compiler library lands, sources are not "
-                        + "downloaded or linked into the IPA; the build log "
-                        + "says so explicitly."
+                    "说明：包依赖现在只登记、校验并生成清单片段；"
+                        + "当前版本不会下载源码或链接进 IPA，"
+                        + "构建日志会说明有几个包未参与编译。",
+                    "Note: dependencies are recorded, validated and used to "
+                        + "generate manifest snippets only. This version does "
+                        + "not download sources or link them into the IPA; the "
+                        + "build log says how many packages did not take part."
                 ))
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -484,13 +484,14 @@ private struct SchemeConfigPane: View {
             }
             Section {
                 Text(s.t(
-                    "Run 配置与优化等级真进构建流水线（Debug 带 -D DEBUG）；"
-                        + "启动参数/环境变量在真机启动后端接入前只登记，"
-                        + "运行时在控制台与构建日志列出，不假装已注入。",
+                    "Run 配置与优化等级会进入构建流水线（Debug 带 -D DEBUG）；"
+                        + "启动参数/环境变量会先保存并写入日志，"
+                        + "当前版本还不能在真机上启动 App 时传入它们。",
                     "Run configuration and optimization feed the build "
                         + "pipeline (Debug adds -D DEBUG). Launch arguments "
-                        + "and environment variables are recorded and logged "
-                        + "until the on-device launch backend lands."
+                        + "and environment variables are saved and logged, "
+                        + "but this version cannot pass them to an app "
+                        + "launched on a device yet."
                 ))
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -600,7 +601,7 @@ private struct SchemeConfigPane: View {
                 Text(s.t(
                     "真机目标是构建标签、非已配对设备，产物靠 IPA "
                         + "侧载安装；模拟器暂不支持（沙盒无 "
-                        + "CoreSimulator、槽位只有真机 SDK），"
+                        + "CoreSimulator、本机只有真机 SDK），"
                         + "原因与替代路径见工具栏目标菜单的"
                         + "「模拟器（暂不支持）…」。Archive 用上面的 "
                         + "Archive 配置构建并组装 .xcarchive，"

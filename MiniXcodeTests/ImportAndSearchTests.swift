@@ -164,7 +164,8 @@ final class ImportAndSearchTests: XCTestCase {
         }
         XCTAssertEqual(outcome.slot.displayName, "cert")
         XCTAssertNil(outcome.slot.expiresAt)
-        XCTAssertTrue(outcome.message.contains("未收集密码"))
+        XCTAssertTrue(outcome.message.contains("加密包"))
+        XCTAssertTrue(outcome.message.contains("到期时间未知"))
     }
 
     func testImportUnsupportedFileFails() {

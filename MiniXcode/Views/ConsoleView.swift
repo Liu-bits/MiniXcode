@@ -156,7 +156,7 @@ struct ConsoleView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(8)
                 }
-                .onChange(of: store.consoleEntries.count) { _ in
+                .onChange(of: visibleEntries.count) { _ in
                     if let last = visibleEntries.last {
                         withAnimation(.easeOut(duration: 0.15)) {
                             proxy.scrollTo(last.id, anchor: .bottom)

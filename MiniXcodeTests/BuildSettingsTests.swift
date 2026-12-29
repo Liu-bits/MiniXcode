@@ -264,7 +264,7 @@ final class BuildSettingsTests: XCTestCase {
         for definition in BuildSettingsCatalog.all {
             let note = definition.backendSupport.note(chinese: false)
             XCTAssertTrue(
-                note.contains("not wired") || note.contains("stored"),
+                note.contains("does not affect the build"),
                 "\(definition.key): \(note)")
         }
     }
@@ -348,7 +348,7 @@ final class BuildSettingsTests: XCTestCase {
             document.validationDiagnostics().isEmpty,
             "\(document.validationDiagnostics())")
         // 模板注释必须明说未接线，不假装生效。
-        XCTAssertTrue(document.serialized().contains("尚未把本文件传给编译器"))
+        XCTAssertTrue(document.serialized().contains("暂未读取本文件"))
     }
 
     // MARK: - 导入导出与项目文件接口

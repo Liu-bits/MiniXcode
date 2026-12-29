@@ -4,8 +4,8 @@ import UIKit
 /// 资源目录编辑器（选中 Assets.xcassets 时显示，Xcode 式）：
 /// 左/上是集合列表（图标/图片/颜色），详情里颜色真编辑
 /// （浅色/深色取色器 + 十六进制，写回 Contents.json），
-/// 图标/图片显示槽位表。图片二进制暂不能存进文本项目，
-/// 槽位如实显示「未设置图片」，不假装已导入。
+/// 图标/图片显示图片位表。当前版本只保存图片位信息，
+/// 未设置时显示「未设置图片」。
 struct AssetCatalogView: View {
     @ObservedObject var store: WorkspaceStore
     var catalogPath: String = AssetCatalogService.defaultCatalogPath
@@ -85,7 +85,7 @@ struct AssetCatalogView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text((catalogPath as NSString).lastPathComponent)
                     .font(.headline)
-                Text("构建时 actool 未接入，图标/颜色暂不进 .app（日志会说明）")
+                Text("图标与颜色已随项目保存；当前版本暂不把资源目录打包进 .app")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -206,7 +206,7 @@ struct AssetCatalogView: View {
             }
             return "浅色 \(light) · 深色跟随浅色"
         case .appIcon, .imageSet:
-            return "\(set.filledSlotCount)/\(set.imageSlots.count) 个槽位已设置图片"
+            return "\(set.filledSlotCount)/\(set.imageSlots.count) 个图片位已设置"
         }
     }
 
@@ -319,8 +319,8 @@ struct AssetCatalogView: View {
                     .lineLimit(1)
             }
         }
-        Text("图片二进制暂不能存进项目（文件模型是文本），槽位表与 "
-            + "Contents.json 已真管理；导入 PNG 的入口接二进制存储后补上。")
+        Text("图片位与 Contents.json 已可编辑；当前版本只保存图片位信息，"
+            + "暂不支持导入图片文件。")
             .font(.caption)
             .foregroundStyle(.secondary)
     }

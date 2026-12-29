@@ -1,26 +1,29 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 工具链槽位页：导入用户自备的 Xcode .aea / .xip，
+/// 工具链页：导入用户自备的 Xcode .aea / .xip，
 /// `XcodeArchive.inspect` 真解析（文件头 magic / xar TOC / AEA segment 表，
-/// 不看扩展名猜），展示解析结果与提取计划，再真提取 iPhoneOS.sdk
-/// 填 ArchiveSlot 槽位并落 manifest。签名区接 SigningManager
-/// （只收邮箱、不收密码，真服务未接入时如实说明）。
+/// 不看扩展名猜），解析成功后自动真提取 iPhoneOS.sdk 并落 manifest。
+/// 签名区接 SigningManager：导入证书与描述文件后建立本机签名会话。
 ///
 /// 状态色：绿 = 就绪，灰 = 缺，橙 = 处理中/需更新，红 = 失败。
-/// 解析完成 ≠ 槽位就绪：只有提取完成且标志文件在磁盘上才置绿。
 struct SlotsView: View {
     @ObservedObject var store: WorkspaceStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var showImporter = false
-    @State private var showSigningImporter = false
-    @State private var pendingSigningKind: SigningSlotKind = .certificate
+    /// 文件选择器打开时记住目标：回调里不能依赖弹层绑定值，
+    /// SwiftUI 会先把 isPresented 置 false 再回调，靠它会走错分支。
+    @State private var importerTarget: ImportTarget = .archive
     @State private var signingMessage: String?
     @State private var importError: String?
-    @State private var email = ""
-    @State private var signInMessage: String?
     @State private var showClearConfirm = false
+
+    private enum ImportTarget {
+        case archive
+        case certificate
+        case profile
+    }
 
     var body: some View {
         NavigationStack {
@@ -44,17 +47,16 @@ struct SlotsView: View {
                 }
             }
             .fileImporter(
-                isPresented: Binding(
-                    get: { showImporter || showSigningImporter },
-                    set: { if !$0 { showImporter = false; showSigningImporter = false } }
-                ),
-                allowedContentTypes: showSigningImporter
-                    ? Self.signingImportableTypes(for: pendingSigningKind)
-                    : Self.importableTypes,
+                isPresented: $showImporter,
+                allowedContentTypes: [.item],
                 allowsMultipleSelection: false
             ) { result in
-                if showSigningImporter { handleSigningImport(result) }
-                else { handleImport(result) }
+                switch importerTarget {
+                case .archive:
+                    handleImport(result)
+                case .certificate, .profile:
+                    handleSigningImport(result)
+                }
             }
             .alert("导入失败", isPresented: Binding(
                 get: { importError != nil },
@@ -74,7 +76,7 @@ struct SlotsView: View {
                 }
                 Button("取消", role: .cancel) { }
             } message: {
-                Text("会删除已提取的 iPhoneOS.sdk 与槽位登记，签名材料登记不受影响。之后需重新导入安装包提取。")
+                Text("会删除已提取的 iPhoneOS.sdk 与提取记录，签名材料不受影响。之后需重新导入安装包提取。")
             }
         }
     }
@@ -90,7 +92,7 @@ struct SlotsView: View {
                     .font(.headline)
             }
             Text(store.toolchainReady
-                ? "导入的 Xcode 安装包已提取完成，可以开始构建。"
+                ? "SDK 已提取完成，可以开始构建；打包可安装 IPA 还需要下方签名材料。"
                 : "导入 Xcode 的 .aea 或 .xip 安装包并提取 SDK 后即可使用。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -159,13 +161,13 @@ struct SlotsView: View {
                 .padding(.vertical, 2)
 
                 HStack {
-                    Button("开始提取") {
+                    Button(store.toolchainReady ? "重新提取" : "开始提取") {
                         store.extractArchive()
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(store.archiveState.isBusy)
                     Button("更换安装包") {
-                        showImporter = true
+                        openImporter(.archive)
                     }
                     .buttonStyle(.bordered)
                     .disabled(store.archiveState.isBusy)
@@ -176,6 +178,11 @@ struct SlotsView: View {
                     .disabled(store.archiveState.isBusy)
                 }
                 .controlSize(.small)
+                if case .failed(let message) = store.archiveState {
+                    Label(message, systemImage: "xmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
             } else if !store.archiveState.isBusy {
                 if case .failed(let message) = store.archiveState {
                     Label(message, systemImage: "xmark.circle.fill")
@@ -183,132 +190,14 @@ struct SlotsView: View {
                         .foregroundStyle(.red)
                 }
                 Button {
-                    showImporter = true
+                    openImporter(.archive)
                 } label: {
                     Label("导入 .aea / .xip 安装包", systemImage: "square.and.arrow.down")
                 }
-                Text("导入后先真解析文件结构给你看，确认提取计划后再提取，不会直接占空间。")
+                Text("选中 .aea 或 .xip 后立即在本机解析并开始提取 SDK，可随时取消。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-        }
-    }
-
-    // MARK: - 槽位
-
-    private var slotsSection: some View {
-        Section {
-            ForEach(store.archiveSlots) { slot in
-                slotRow(slot)
-            }
-            Button(role: .destructive) {
-                showClearConfirm = true
-            } label: {
-                Label("清空已提取的工具链", systemImage: "trash")
-            }
-            .disabled(store.archiveState.isBusy || store.readySlotCount == 0)
-        } header: {
-            Text("槽位")
-        } footer: {
-            Text("iOS SDK、系统框架、Swift 标准库来自同一次 iPhoneOS.sdk 提取；签名工具槽位由下方签名材料登记填充。提取文件只保存在本机 App 沙盒内。")
-        }
-    }
-
-    private func slotRow(_ slot: ArchiveSlot) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: symbolName(for: slot.kind))
-                .font(.title3)
-                .foregroundStyle(statusColor(slot.state))
-                .frame(width: 34, height: 34)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(statusColor(slot.state).opacity(0.12))
-                )
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(slot.kind.displayName)
-                    .font(.body.weight(.medium))
-                Text(statusText(slot))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-            Spacer()
-            statusBadge(slot.state)
-        }
-        .padding(.vertical, 2)
-    }
-
-    private func symbolName(for kind: ArchiveSlotKind) -> String {
-        switch kind {
-        case .sdk: return "iphone"
-        case .swiftStandardLibrary: return "swift"
-        case .frameworks: return "square.grid.2x2.fill"
-        case .signingTools: return "checkmark.seal.fill"
-        }
-    }
-
-    @ViewBuilder
-    private func statusBadge(_ state: ArchiveSlotState) -> some View {
-        switch state {
-        case .ready:
-            Label("就绪", systemImage: "checkmark.circle.fill")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.green)
-                .labelStyle(.iconOnly)
-                .accessibilityLabel("就绪")
-        case .empty:
-            Label("缺失", systemImage: "circle.dashed")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .labelStyle(.iconOnly)
-                .accessibilityLabel("缺失")
-        case .importing, .extracting, .verifying:
-            ProgressView()
-                .controlSize(.small)
-                .accessibilityLabel(state.displayText)
-        case .stale:
-            Label("需更新", systemImage: "clock.fill")
-                .font(.caption)
-                .foregroundStyle(.orange)
-                .labelStyle(.iconOnly)
-                .accessibilityLabel("需更新")
-        case .failed:
-            Label("失败", systemImage: "xmark.circle.fill")
-                .font(.caption)
-                .foregroundStyle(.red)
-                .labelStyle(.iconOnly)
-                .accessibilityLabel("失败")
-        }
-    }
-
-    private func statusColor(_ state: ArchiveSlotState) -> Color {
-        switch state {
-        case .ready: return .green
-        case .empty: return .secondary
-        case .importing, .extracting, .verifying, .stale: return .orange
-        case .failed: return .red
-        }
-    }
-
-    private func statusText(_ slot: ArchiveSlot) -> String {
-        switch slot.state {
-        case .ready:
-            var parts = ["已就绪"]
-            if slot.versionDisplayText != "—" {
-                parts.append(slot.versionDisplayText)
-            }
-            if let source = slot.sourceArchiveName {
-                parts.append("来自 \(source)")
-            }
-            if slot.fileCount > 0 {
-                parts.append("\(slot.fileCount) 个文件")
-            }
-            return parts.joined(separator: " · ")
-        case .empty:
-            return slot.kind.detail
-        case .importing, .extracting, .verifying, .stale, .failed:
-            return slot.state.displayText
         }
     }
 
@@ -316,32 +205,18 @@ struct SlotsView: View {
 
     private var signingSection: some View {
         Section {
-            Text(store.signingManager.loginState.displayText)
-                .font(.subheadline)
-            if store.signingManager.loginState.email == nil {
-                HStack {
-                    TextField("Apple ID 邮箱", text: $email)
-                        .textContentType(.emailAddress)
-                        .keyboardType(.emailAddress)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                    Button("登录") {
-                        signInMessage = store.attemptSignIn(email: email)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(email.trimmingCharacters(in: .whitespaces).isEmpty)
+            HStack(spacing: 8) {
+                Image(systemName: store.signingReady
+                    ? "checkmark.seal.fill" : "seal")
+                    .foregroundStyle(store.signingReady
+                        ? Color.green : Color.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(signingSummaryTitle)
+                        .font(.subheadline.weight(.medium))
+                    Text(signingSummaryMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-            } else {
-                Button("退出登录", role: .destructive) {
-                    store.signOut()
-                    signInMessage = nil
-                }
-            }
-            if let signInMessage {
-                Text(signInMessage)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
             }
             ForEach(store.signingManager.slots) { slot in
                 signingSlotRow(slot)
@@ -361,13 +236,29 @@ struct SlotsView: View {
         }
     }
 
+    private var signingSummaryTitle: String {
+        if store.signingReady { return "签名材料已就绪" }
+        if case .sessionExpired = store.signingManager.loginState {
+            return "签名材料已过期"
+        }
+        return "尚未导入完整签名材料"
+    }
+
+    private var signingSummaryMessage: String {
+        if store.signingReady { return store.signingManager.loginState.displayText }
+        if case .sessionExpired = store.signingManager.loginState {
+            return store.signingManager.loginState.displayText
+        }
+        return "导入证书和描述文件后即可用于签名，不需要在这里输入 Apple ID 密码。"
+    }
+
     private func signingSlotRow(_ slot: SigningSlot) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Image(systemName: slot.kind == .certificate
                     ? "checkmark.seal.fill" : "doc.badge.gearshape.fill")
                     .foregroundStyle(signingSlotColor(slot))
-                Text("\(slot.kind.displayName)槽位")
+                Text(slot.kind.displayName)
                     .font(.subheadline.weight(.medium))
                 Spacer()
                 Text(signingSlotText(slot))
@@ -410,8 +301,7 @@ struct SlotsView: View {
             }
             HStack {
                 Button(slot.isInstalled ? "更换" : "导入\(slot.kind.displayName)") {
-                    pendingSigningKind = slot.kind
-                    showSigningImporter = true
+                    openImporter(slot.kind == .certificate ? .certificate : .profile)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -445,7 +335,7 @@ struct SlotsView: View {
     private func signingExpiryText(_ slot: SigningSlot) -> String? {
         let isPaid = store.signingManager.loginState.isPaidDeveloper
         guard let expiry = slot.effectiveExpiry(isPaidDeveloper: isPaid) else {
-            return "到期时间未知（.p12 加密包未解析）"
+            return "到期时间未知（证书受密码保护）"
         }
         let formatter = DateFormatter()
         formatter.dateStyle = .medium
@@ -493,28 +383,20 @@ struct SlotsView: View {
 
     // MARK: - 文件导入
 
-    /// .aea / .xip 没有系统 UTType，用扩展名构造；再兜底 .data 并在回调里校验扩展名，
-    /// 保证「文件」App 里这两个文件可选、选错有明确报错。
-    /// .aea / .xip 没有系统 UTType。用 .item 让所有文件都可选，
-    /// 选完在回调里按扩展名/文件头真校验。
-    /// 之前只用动态 UTType + .data，在 LiveContainer 等
-    /// 文件选择器里会出现文件灰掉、点了没反应。
-    private static var importableTypes: [UTType] {
-        [.item]
-    }
-
-    /// 证书/描述文件同样没有可靠的系统 UTType，用扩展名构造 + .data 兜底，
-    /// 回调里由 SigningMaterialParser 按扩展名/内容真校验。
-    private static func signingImportableTypes(
-        for kind: SigningSlotKind
-    ) -> [UTType] {
-        [.item]
+    /// .aea / .xip 与证书/描述文件没有可靠的系统 UTType，统一用 .item
+    /// 让所有文件可选，回调里按扩展名/文件头真校验（LiveContainer 的
+    /// 文件选择器也只对 .item 稳定可选）。
+    private func openImporter(_ target: ImportTarget) {
+        importerTarget = target
+        showImporter = true
     }
 
     private func handleSigningImport(_ result: Result<[URL], Error>) {
         switch result {
         case .failure(let error):
-            importError = error.localizedDescription
+            if (error as? CocoaError)?.code != .userCancelled {
+                importError = error.localizedDescription
+            }
         case .success(let urls):
             guard let url = urls.first else { return }
             if let message = store.importSigningMaterial(url: url) {
@@ -530,12 +412,19 @@ struct SlotsView: View {
     private func handleImport(_ result: Result<[URL], Error>) {
         switch result {
         case .failure(let error):
-            importError = error.localizedDescription
+            if (error as? CocoaError)?.code != .userCancelled {
+                importError = error.localizedDescription
+            }
         case .success(let urls):
             guard let url = urls.first else { return }
-            // 真解析在 WorkspaceStore 里后台跑（inspect 以 magic 为准，
-            // 安全作用域访问由 store 保持到提取完成/移除为止）。
+            // 真解析在 WorkspaceStore 里后台跑，解析成功后自动开始提取。
             store.importArchive(url: url)
+            if let error = store.lastError {
+                importError = error
+                store.lastError = nil
+            } else if case .failed(let message) = store.archiveState {
+                importError = message
+            }
         }
     }
 }

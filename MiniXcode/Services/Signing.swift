@@ -36,12 +36,14 @@ public enum AppleIDLoginState: Equatable {
 
     public var displayText: String {
         switch self {
-        case .signedOut: return "未登录 Apple ID"
+        case .signedOut: return "尚未导入完整签名材料"
         case .awaitingRealService(let email):
-            return "\(email)：当前版本不支持在线登录，请导入证书和描述文件"
+            return "\(email)：请导入证书和描述文件完成签名配置"
         case .signedIn(let email, _, let isPaid):
-            return isPaid ? "\(email)（付费开发者）" : "\(email)（免费 Apple ID）"
-        case .sessionExpired(let email): return "\(email) 登录已过期"
+            return isPaid
+                ? "\(email) · 签名材料已就绪（付费开发者有效期）"
+                : "\(email) · 签名材料已就绪（免费 Apple ID 有效期）"
+        case .sessionExpired(let email): return "\(email) 签名已过期，请更新证书和描述文件"
         case .failed(let message): return "登录失败：\(message)"
         }
     }
@@ -56,7 +58,7 @@ public enum SigningError: Error, Equatable, LocalizedError {
         switch self {
         case .invalidEmail: return "邮箱格式不正确"
         case .realServiceNotConnected:
-            return "尚未接入 Apple 真服务，无法真正登录或申请证书"
+            return "当前版本不支持 Apple ID 直接登录。请导入证书和描述文件完成签名配置。"
         case .invalidSlotDates: return "到期时间早于签发时间"
         }
     }
@@ -203,9 +205,9 @@ public final class SigningManager: ObservableObject {
 
     public let isRealAppleServiceConnected = false
     public var serviceNotice: String {
-        "当前版本不支持在线 Apple ID 登录或自动申请证书。"
-            + "导入证书（.cer/.crt/.p12）和描述文件（.mobileprovision）后，"
-            + "这里会显示签名状态与到期提醒；不会保存你的密码。"
+        "导入证书（.cer/.crt/.p12）和描述文件（.mobileprovision）后，"
+            + "App 会在本机解析名称、Team ID、Bundle ID 与到期时间并用于签名；"
+            + "不需要也不会保存 Apple ID 密码。"
     }
 
     public init(
@@ -253,6 +255,12 @@ public final class SigningManager: ObservableObject {
         if let email = loginState.email {
             loginState = .sessionExpired(email: email)
         }
+    }
+
+    /// 本地导入的材料已齐全但证书/描述文件过期：明确告诉用户要更新，
+    /// 不把过期材料显示成“已就绪”。
+    public func recordExpiredSession(email: String) {
+        loginState = .sessionExpired(email: email)
     }
 
     public func signOut() {
@@ -344,7 +352,7 @@ public final class SigningManager: ObservableObject {
                 earliestExpiry: nil,
                 daysRemaining: nil,
                 nextReminderDate: nil,
-                message: "还没有安装证书/描述文件，签名续签无从谈起。"
+                message: "还没有导入证书和描述文件。"
             )
         }
 
@@ -368,7 +376,7 @@ public final class SigningManager: ObservableObject {
                 earliestExpiry: earliest,
                 daysRemaining: days,
                 nextReminderDate: nil,
-                message: "签名已过期，App 会打不开，需要重新签名（真服务未接入，需手动处理）。"
+                message: "签名已过期，App 会打不开。请导入新的证书和描述文件后重新签名。"
             )
         }
         if days <= 1 {
@@ -413,6 +421,12 @@ public final class SigningManager: ObservableObject {
     // MARK: Slot persistence (metadata only, no secrets)
 
     public func encodeSlots() throws -> Data {
+        try encodeSlots(slots)
+    }
+
+    /// 编码指定数组：@Published 的 willSet 阶段 slots 还没更新，
+    /// 调用方拿到新数组时用这个入口立即持久化，不落后一拍。
+    public func encodeSlots(_ slots: [SigningSlot]) throws -> Data {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys]

@@ -14,7 +14,7 @@ public enum BuildLogLevel: String, Codable, Equatable, Sendable {
 public struct BuildLogEntry: Identifiable, Codable, Equatable, Sendable {
     public var id: UUID
     public var date: Date
-    /// 阶段名，如「校验槽位」「编译中」「打包 IPA」。
+    /// 阶段名，如「校验工具链」「编译中」「打包 IPA」。
     public var stage: String
     public var level: BuildLogLevel
     public var message: String
@@ -382,7 +382,7 @@ public final class BuildCoordinator: ObservableObject {
             message: "\(input.purpose.displayName(chinese: true)) "
                 + "\(input.project.name)（\(input.project.bundleIdentifier)）"
         )
-        appendLog(stage: "准备", message: "后端：\(backendName)；\(capabilities.detail)")
+        appendLog(stage: "准备", message: "编译器：\(backendName)；\(capabilities.detail)")
         if let scheme = input.scheme {
             let configuration = input.purpose.configuration(in: scheme)
             appendLog(
@@ -408,7 +408,7 @@ public final class BuildCoordinator: ObservableObject {
                     stage: "准备",
                     level: .warning,
                     message: "启动参数已登记（\(arguments.joined(separator: " "))），"
-                        + "真机启动后端未接入，暂未注入目标 App 进程"
+                        + "当前版本还不能启用真机里的 App，启动参数暂未生效"
                 )
             }
             let variables = input.purpose == .run
@@ -420,7 +420,7 @@ public final class BuildCoordinator: ObservableObject {
                     message: "环境变量已登记（"
                         + variables.map { "\($0.name)=\($0.value)" }
                             .joined(separator: ", ")
-                        + "），真机启动后端未接入，暂未注入目标 App 进程"
+                        + "），当前版本还不能启用真机里的 App，环境变量暂未生效"
                 )
             }
         }
@@ -432,7 +432,7 @@ public final class BuildCoordinator: ObservableObject {
                 level: .warning,
                 message: "\(input.project.packageDependencies.count) 个 SPM 包依赖"
                     + "（\(input.project.packageDependencies.map(\.name).joined(separator: "、"))）"
-                    + "尚未参与编译：编译器内部库未接入，暂不下载源码、不链接 product"
+                    + "尚未参与编译：当前版本暂不下载源码，也不链接到 App"
             )
         }
         if input.signingIdentity == nil {
@@ -907,7 +907,7 @@ public final class BuildCoordinator: ObservableObject {
                     + "（visionOS 分支在 iOS 编译时不取，"
                     + "沉浸空间整文件为空），开启说明不进"
                     + " .app；本次 IPA 只有 iOS 版、不含"
-                    + " visionOS 版（槽位没有 XROS.sdk），"
+                    + " visionOS 版（本机没有 XROS.sdk），"
                     + "visionOS 版须在 Mac 上用 Xcode 添加"
                     + " Apple Vision 目的地构建签名，"
                     + "Designed for iPad 兼容模式不算适配"
@@ -917,7 +917,7 @@ public final class BuildCoordinator: ObservableObject {
             kind: .swiftData, in: project.files
         ) {
             var note = "SwiftData：模型源码已参与 iOS 编译"
-                + "（@Model 是宏，须槽位 Swift 工具链带"
+                + "（@Model 是宏，须本机 Swift 工具链带"
                 + " SwiftData 宏插件），接线说明不进"
                 + " .app；本机存储、未开 CloudKit 同步"
             if !DataStoreTemplateFactory.version(
@@ -940,7 +940,7 @@ public final class BuildCoordinator: ObservableObject {
             if dataModelFileCount > 0 {
                 note += "；.xcdatamodeld 共 "
                     + "\(dataModelFileCount) 个文件未编译"
-                    + "（momc 未接入，不生成 .momd 进"
+                    + "（当前版本暂不编译数据模型，不生成 .momd 进"
                     + " .app），运行时靠 Persistence "
                     + "程序化同构模型兜底真存数据，改"
                     + "模型时 contents 与程序化模型两处"
@@ -956,7 +956,7 @@ public final class BuildCoordinator: ObservableObject {
                         + "未参与主 App 构建（手表 App 是独立"
                         + " target，须用 watchOS SDK 编成 .app"
                         + " 嵌进宿主的 Watch/ 并单独签名；"
-                        + "多 target 后端未接入，本次 IPA 不含"
+                        + "当前版本暂不支持多 target 编译，本次 IPA 不含"
                         + "该 watchOS App，也不能在 iPhone 上"
                         + "运行它）"
                 )
@@ -967,7 +967,7 @@ public final class BuildCoordinator: ObservableObject {
                         + "未参与主 App 构建（电视 App 是独立"
                         + "平台 target，须用 AppleTVOS SDK "
                         + "单独编译签名成 tvOS 构建，本来就"
-                        + "不嵌进 iOS IPA；槽位只有 "
+                        + "不嵌进 iOS IPA；本机只有 "
                         + "iPhoneOS.sdk，本次 IPA 不含该 "
                         + "tvOS App、不能装到 Apple TV，"
                         + "也不能在本机运行/调试电视版）"
@@ -979,7 +979,7 @@ public final class BuildCoordinator: ObservableObject {
                         + "未参与主 App 构建（App Clip 是独立"
                         + " target，须编成 .app 嵌进宿主的"
                         + " AppClips/ 并单独签名；多 target "
-                        + "后端未接入，本次 IPA 不含该 App Clip）"
+                        + "当前版本暂不支持多 target 编译，本次 IPA 不含该 App Clip）"
                 )
             } else {
                 notes.append(
@@ -987,14 +987,14 @@ public final class BuildCoordinator: ObservableObject {
                         + "\(extensionFileCounts[root] ?? 0) 个文件"
                         + "未参与主 App 构建（扩展是独立 target，"
                         + "须编成 .appex 嵌进 PlugIns/；多 target "
-                        + "后端未接入，本次 IPA 不含该扩展）"
+                        + "当前版本暂不支持多 target 编译，本次 IPA 不含该扩展）"
                 )
             }
         }
         if assetCatalogFileCount > 0 {
             notes.append(
                 "Assets.xcassets：\(assetCatalogFileCount) 个文件未编译"
-                    + "（actool 未接入，图标/颜色暂不进 .app）"
+                    + "（当前版本暂不打包图标/颜色进 .app）"
             )
         }
         // Entitlements 选一份：层级最浅、路径字典序最前

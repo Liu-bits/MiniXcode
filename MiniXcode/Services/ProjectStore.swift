@@ -91,7 +91,7 @@ public enum ProjectTemplateKind: String, Codable, CaseIterable, Equatable, Senda
                 + "（SwiftUI 焦点界面、遥控器操作，与 iOS"
                 + " 版共用 Bundle ID 做通用购买）。"
                 + "电视 App 是独立平台 target 且须 "
-                + "AppleTVOS SDK，MiniXcode 槽位只有 "
+                + "AppleTVOS SDK，MiniXcode 本机只有 "
                 + "iPhoneOS.sdk、本次 IPA 不含 tvOS 版，"
                 + "须在 Mac 上用 Xcode 构建，见项目 README。"
         case .swiftUIAppWithMacCatalyst:

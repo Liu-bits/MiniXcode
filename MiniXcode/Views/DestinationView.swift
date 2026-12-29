@@ -137,14 +137,12 @@ struct DestinationView: View {
                 )
             }
         } header: {
-            Text(s.t("模拟器（占位说明）", "Simulator (placeholder)"))
+            Text(s.t("模拟器", "Simulator"))
         } footer: {
             Text(s.t(
-                "模拟器不能选为构建目标：选了也编不出能跑的包，"
-                    + "所以这里只说明、不给假的启动按钮。",
-                "The simulator cannot be selected as a build destination: "
-                    + "it could not produce a runnable package, so this "
-                    + "page explains instead of offering a fake Run button."
+                "当前版本只支持真机构建目标，模拟器暂不可用。",
+                "This version supports physical-device targets only; "
+                    + "the simulator is not available yet."
             ))
         }
     }

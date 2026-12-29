@@ -137,7 +137,7 @@ public enum MacCatalystTemplateFactory {
                     + "\(supportSourcePath) 是宿主源码，"
                     + "参与 iOS 编译、Catalyst 分支在 iOS"
                     + " 编译时不取。",
-                "MiniXcode 只能构建 iOS 版 IPA：槽位没有"
+                "MiniXcode 只能构建 iOS 版 IPA：本机没有"
                     + " Mac Catalyst SDK、不能编 macabi 切片，"
                     + "也不能在本机运行/调试 Mac 版，IPA 里"
                     + "不含 Mac 版。Mac 版须在 Mac 上用 Xcode"
@@ -316,7 +316,7 @@ public enum MacCatalystTemplateFactory {
           为 YES 会派生 `maccatalyst.` 前缀的独立 Bundle ID，
           须另行注册 App ID 与描述文件，一般不需要。
 
-        ## 诚实边界
+        ## 说明
 
         - MiniXcode 只能构建 iOS 版 IPA，不含 Mac 版，
           也不能在本机运行/调试 Mac 版；Mac 版的构建、

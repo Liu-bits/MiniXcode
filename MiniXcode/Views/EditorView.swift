@@ -152,6 +152,9 @@ struct EditorView: View {
     // 滚动重绘只命中缓存，不逐帧遮罩全文。
     @State private var collapsedFoldLines: Set<Int> = []
     @State private var assistCache = EditorAssistCache()
+    /// 无折叠时用防抖后的折叠区域：打字过程中不逐键做整文件遮罩扫描，
+    /// 停顿约 150ms 后再刷新行号槽箭头。
+    @State private var deferredFoldRegions: [EditorAssist.FoldRegion] = []
 
     enum PreviewMode {
         case editor, split, preview
@@ -169,8 +172,8 @@ struct EditorView: View {
 
     private var matches: [NSRange] {
         guard showFindBar else { return [] }
-        return EditorSearch.matches(
-            of: findQuery, in: file.content,
+        return assistCache.matches(
+            content: file.content, query: findQuery,
             caseSensitive: caseSensitive, wholeWord: wholeWord
         )
     }
@@ -188,6 +191,13 @@ struct EditorView: View {
     }
 
     private var foldRegions: [EditorAssist.FoldRegion] {
+        guard codeAssistEnabled else { return [] }
+        if collapsedFoldLines.isEmpty { return deferredFoldRegions }
+        return freshFoldRegions
+    }
+
+    /// 精确的当前折叠区域：折叠动作/跳转展开时现算，不受防抖影响。
+    private var freshFoldRegions: [EditorAssist.FoldRegion] {
         guard codeAssistEnabled else { return [] }
         return assistCache.regions(content: file.content)
     }
@@ -274,6 +284,19 @@ struct EditorView: View {
                 keyboardShortcuts
             }
         }
+        .task(id: file.id) {
+            // 切换文件立即给出折叠区域（不等防抖），行号槽箭头马上可用；
+            // 即使两个文件内容恰好相同也能刷新。
+            deferredFoldRegions = codeAssistEnabled
+                ? assistCache.regions(content: file.content) : []
+        }
+        .task(id: file.content) {
+            // 打字时持续取消；停手 150ms 后才扫一次折叠区域。
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            guard !Task.isCancelled else { return }
+            deferredFoldRegions = codeAssistEnabled
+                ? assistCache.regions(content: file.content) : []
+        }
         .alert("跳转到行", isPresented: $showGoToLine) {
             TextField("行号（1–\(lineCount)）", text: $goToLineText)
                 .keyboardType(.numberPad)
@@ -309,6 +332,7 @@ struct EditorView: View {
             extractSelection = nil
             // 折叠头行号是上一个文件的，带过去会误折新文件的块。
             collapsedFoldLines = []
+            deferredFoldRegions = []
             rebuildIndex()
             // 预览模式切到不可预览的文件（如 .txt）时回到编辑，
             // 否则整页停在预览画布上。
@@ -324,10 +348,12 @@ struct EditorView: View {
                 forceCompletion = false
             }
             // 清理失效的折叠头行（外部改动/删掉闭括号后），
-            // 避免旧行号日后恰好对上新块被误折。
-            let pruned = effectiveCollapsedFoldLines
-            if pruned != collapsedFoldLines {
-                collapsedFoldLines = pruned
+            // 避免旧行号日后恰好对上新块被误折。无折叠时不扫描全文。
+            if !collapsedFoldLines.isEmpty {
+                let pruned = effectiveCollapsedFoldLines
+                if pruned != collapsedFoldLines {
+                    collapsedFoldLines = pruned
+                }
             }
         }
         .onChange(of: projectFiles) { _ in
@@ -1626,9 +1652,13 @@ struct EditorView: View {
             collapsedFoldLines.remove(headLine)
             return
         }
+        let regions = freshFoldRegions
+        guard regions.contains(where: { $0.startLine == headLine }) else {
+            return
+        }
         collapsedFoldLines.insert(headLine)
         if let currentLine,
-           foldRegions.contains(where: {
+           regions.contains(where: {
                $0.startLine == headLine && $0.hides(line: currentLine)
            }) {
             self.currentLine = headLine
@@ -1646,7 +1676,7 @@ struct EditorView: View {
     private func foldCurrentBlock() {
         guard let line = currentLine,
               let target = EditorAssist.foldTarget(
-                  atLine: line, regions: foldRegions,
+                  atLine: line, regions: freshFoldRegions,
                   collapsed: effectiveCollapsedFoldLines, folding: true
               ) else { return }
         toggleFold(atHeadLine: target.startLine)
@@ -1655,18 +1685,19 @@ struct EditorView: View {
     private func unfoldCurrentBlock() {
         guard let line = currentLine,
               let target = EditorAssist.foldTarget(
-                  atLine: line, regions: foldRegions,
+                  atLine: line, regions: freshFoldRegions,
                   collapsed: effectiveCollapsedFoldLines, folding: false
               ) else { return }
         collapsedFoldLines.remove(target.startLine)
     }
 
     private func foldAllBlocks() {
-        collapsedFoldLines = Set(foldRegions.map(\.startLine))
+        let regions = freshFoldRegions
+        collapsedFoldLines = Set(regions.map(\.startLine))
         if let currentLine, !projection.isSourceLineVisible(currentLine) {
             // 全折后光标行被藏：挪到藏它的头行。
             let heads = EditorAssist.collapsedHeadsHiding(
-                line: currentLine, regions: foldRegions,
+                line: currentLine, regions: regions,
                 collapsed: collapsedFoldLines
             )
             if let head = heads.min() {
@@ -1690,7 +1721,7 @@ struct EditorView: View {
     /// 跳转/查找目标落在折叠区时先展开藏它的块，保证目标可见。
     private func revealLine(_ line: Int) {
         let heads = EditorAssist.collapsedHeadsHiding(
-            line: line, regions: foldRegions,
+            line: line, regions: freshFoldRegions,
             collapsed: effectiveCollapsedFoldLines
         )
         if !heads.isEmpty {
@@ -1855,10 +1886,7 @@ struct EditorView: View {
             .accessibilityLabel("更多编辑工具")
         }
         .font(.subheadline)
-        .background(.thinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(
-            MXTheme.separator.opacity(0.5), lineWidth: 0.5
-        ))
+        .mxGlassCapsule()
         .padding(8)
     }
 
@@ -2305,6 +2333,9 @@ struct EditorView: View {
 enum EditorMetrics {
     static let topInset: CGFloat = 8
     static let leftInset: CGFloat = 8
+    /// 超过这个 UTF-16 长度的文件在连续输入时延后高亮（约 0.15 秒），
+    /// 避免每次按键都在主线程全量重扫 + 重设属性造成卡顿。
+    static let deferredHighlightThreshold = 120_000
 
     /// 行高随设置字号等比缩放（13pt → 19，与 AppSettings.editorLineHeight 一致）。
     static func lineHeight(fontSize: Double) -> CGFloat {
@@ -2360,6 +2391,11 @@ private final class EditorAssistCache {
     private var bracketContent: String?
     private var bracketCursor = -1
     private var cachedBracket: EditorAssist.BracketMatch?
+    private var matchContent: String?
+    private var matchQuery = ""
+    private var matchCaseSensitive = false
+    private var matchWholeWord = false
+    private var cachedMatches: [NSRange] = []
 
     func regions(content: String) -> [EditorAssist.FoldRegion] {
         if regionsContent == content { return cachedRegions }
@@ -2400,6 +2436,30 @@ private final class EditorAssistCache {
         bracketCursor = cursorOffset
         cachedBracket = match
         return match
+    }
+
+    /// 查找结果缓存：光标移动/选区变化会重算编辑器 body，
+    /// 查询与文本都没变时直接复用，不再每次重新扫描全文。
+    func matches(
+        content: String, query: String,
+        caseSensitive: Bool, wholeWord: Bool
+    ) -> [NSRange] {
+        if matchContent == content,
+           matchQuery == query,
+           matchCaseSensitive == caseSensitive,
+           matchWholeWord == wholeWord {
+            return cachedMatches
+        }
+        let result = EditorSearch.matches(
+            of: query, in: content,
+            caseSensitive: caseSensitive, wholeWord: wholeWord
+        )
+        matchContent = content
+        matchQuery = query
+        matchCaseSensitive = caseSensitive
+        matchWholeWord = wholeWord
+        cachedMatches = result
+        return result
     }
 }
 
@@ -2477,11 +2537,16 @@ private struct CodeTextView: UIViewRepresentable {
     }
 
     private var typingAttributes: [NSAttributedString.Key: Any] {
-        [
+        let paragraph = NSMutableParagraphStyle()
+        let lineHeight = EditorMetrics.lineHeight(fontSize: fontSize)
+        paragraph.minimumLineHeight = lineHeight
+        paragraph.maximumLineHeight = lineHeight
+        return [
             .font: UIFont.monospacedSystemFont(
                 ofSize: fontSize, weight: .regular
             ),
             .foregroundColor: theme.plain.uiColor,
+            .paragraphStyle: paragraph,
         ]
     }
 
@@ -2508,31 +2573,166 @@ private struct CodeTextView: UIViewRepresentable {
             textView.selectedRange = clamped(selection, in: textView)
             return
         }
-        let full = NSRange(location: 0, length: storage.length)
+        // Only touch colors and fonts. Keeping the existing paragraph
+        // style avoids invalidating layout for the whole document on each
+        // keystroke; new characters already inherit it via
+        // typingAttributes, so line height stays aligned with the gutter.
         storage.beginEditing()
-        storage.setAttributes(typingAttributes, range: full)
         highlighted.enumerateAttributes(
             in: NSRange(location: 0, length: highlighted.length)
         ) { attributes, range, _ in
-            storage.setAttributes(attributes, range: range)
+            var changes: [NSAttributedString.Key: Any] = [:]
+            if let color = attributes[.foregroundColor] {
+                changes[.foregroundColor] = color
+            }
+            if let font = attributes[.font] {
+                changes[.font] = font
+            }
+            if let background = attributes[.backgroundColor] {
+                changes[.backgroundColor] = background
+            } else {
+                storage.removeAttribute(.backgroundColor, range: range)
+            }
+            storage.addAttributes(changes, range: range)
         }
         storage.endEditing()
+    }
+
+    /// Fast path for cursor / search / bracket changes: repaint only the
+    /// affected background and bold-font ranges instead of re-running the
+    /// lexer and rewriting every attribute in the whole document.
+    private func applyOverlayChange(
+        in textView: UITextView, coordinator: Coordinator
+    ) {
+        let storage = textView.textStorage
+        let text = textView.text ?? ""
+        var touched: [NSRange] = []
+        func addLine(_ line: Int?) {
+            if let line, let range = lineRange(for: line, in: text),
+               range.length > 0 {
+                touched.append(range)
+            }
+        }
+        addLine(coordinator.lastDisplayCurrentLine)
+        addLine(displayCurrentLine)
+        touched.append(contentsOf: coordinator.lastMatchRanges)
+        touched.append(contentsOf: matchRanges)
+        if let range = coordinator.lastActiveMatchRange { touched.append(range) }
+        if let range = activeMatchRange { touched.append(range) }
+        touched.append(contentsOf: coordinator.lastBracketRanges)
+        touched.append(contentsOf: bracketRanges)
+        if let range = coordinator.lastUnmatchedBracketRange {
+            touched.append(range)
+        }
+        if let range = unmatchedBracketRange { touched.append(range) }
+        guard !touched.isEmpty else { return }
+
+        let regularFont = UIFont.monospacedSystemFont(
+            ofSize: fontSize, weight: .regular
+        )
+        let boldFont = UIFont.monospacedSystemFont(
+            ofSize: fontSize, weight: .bold
+        )
+        storage.beginEditing()
+        for raw in touched {
+            let safe = clamped(raw, in: textView)
+            if safe.length > 0 {
+                storage.removeAttribute(.backgroundColor, range: safe)
+            }
+        }
+        // Remove old bracket bold from ranges that are no longer brackets.
+        var oldBold = coordinator.lastBracketRanges
+        if let range = coordinator.lastUnmatchedBracketRange {
+            oldBold.append(range)
+        }
+        for raw in oldBold {
+            let safe = clamped(raw, in: textView)
+            if safe.length > 0 {
+                storage.addAttribute(.font, value: regularFont, range: safe)
+            }
+        }
+        if let current = displayCurrentLine,
+           let range = lineRange(for: current, in: text),
+           range.length > 0 {
+            storage.addAttribute(
+                .backgroundColor, value: theme.currentLine.uiColor, range: range
+            )
+        }
+        for range in matchRanges {
+            let safe = clamped(range, in: textView)
+            if safe.length > 0 {
+                storage.addAttribute(
+                    .backgroundColor,
+                    value: UIColor.systemYellow.withAlphaComponent(0.35),
+                    range: safe
+                )
+            }
+        }
+        if let activeMatchRange {
+            let safe = clamped(activeMatchRange, in: textView)
+            if safe.length > 0 {
+                storage.addAttribute(
+                    .backgroundColor,
+                    value: UIColor.systemOrange.withAlphaComponent(0.55),
+                    range: safe
+                )
+            }
+        }
+        for range in bracketRanges {
+            let safe = clamped(range, in: textView)
+            if safe.length > 0 {
+                storage.addAttributes([
+                    .backgroundColor: UIColor.systemBlue.withAlphaComponent(0.28),
+                    .font: boldFont,
+                ], range: safe)
+            }
+        }
+        if let unmatchedBracketRange {
+            let safe = clamped(unmatchedBracketRange, in: textView)
+            if safe.length > 0 {
+                storage.addAttributes([
+                    .backgroundColor: UIColor.systemRed.withAlphaComponent(0.35),
+                    .font: boldFont,
+                ], range: safe)
+            }
+        }
+        storage.endEditing()
+    }
+
+    private func lineRange(for line: Int, in text: String) -> NSRange? {
+        guard line >= 1 else { return nil }
+        let ns = text as NSString
+        var current = 1
+        var start = 0
+        while current < line {
+            let search = NSRange(location: start, length: ns.length - start)
+            let newline = ns.range(of: "\n", range: search)
+            guard newline.location != NSNotFound else { return nil }
+            start = newline.location + 1
+            current += 1
+        }
+        let rest = NSRange(location: start, length: ns.length - start)
+        let newline = ns.range(of: "\n", range: rest)
+        let end = newline.location == NSNotFound ? ns.length : newline.location
+        return NSRange(location: start, length: end - start)
     }
 
     func updateUIView(_ textView: UITextView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
         let needsTextSync = textView.text != projection.displayText
-        // 当前行/括号变化不触发全文重高亮：那是滚动闪烁卡顿的主因。
-        let highlightChanged =
+        let styleChanged =
+            coordinator.lastFontSize != fontSize
+            || coordinator.lastTheme != theme
+        // 查找/括号变化需要重新上色；光标行变化只走增量底色更新。
+        let overlayChanged =
             coordinator.lastMatchRanges != matchRanges
             || coordinator.lastActiveMatchRange != activeMatchRange
-            || coordinator.lastFontSize != fontSize
-            || coordinator.lastTheme != theme
-        // 背景/正文色每帧对齐主题（便宜），语法色走下面的重高亮。
-        textView.backgroundColor = theme.background.uiColor
-        textView.textColor = theme.plain.uiColor
-        if needsTextSync || highlightChanged {
+            || coordinator.lastBracketRanges != bracketRanges
+            || coordinator.lastUnmatchedBracketRange != unmatchedBracketRange
+        let needsFullHighlight = needsTextSync || styleChanged
+        if needsFullHighlight {
+            coordinator.cancelPendingHighlight()
             // 显示文本换了（折叠/展开/外部改动）时选区按旧投影映射到
             // 源码再映射到新投影，光标不跳到无关位置；仅高亮变化时
             // 选区原样保留。
@@ -2553,14 +2753,33 @@ private struct CodeTextView: UIViewRepresentable {
             } else {
                 selection = textView.selectedRange
             }
-            textView.font = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-            if needsTextSync {
+            textView.backgroundColor = theme.background.uiColor
+            // Never reset textColor on every SwiftUI update: on UITextView
+            // that overwrites every foreground color in attributedText and
+            // wipes syntax highlighting.
+            if needsTextSync || styleChanged {
+                textView.textColor = theme.plain.uiColor
+            }
+            if styleChanged {
+                textView.font = UIFont.monospacedSystemFont(
+                    ofSize: fontSize, weight: .regular
+                )
+            }
+            if needsTextSync || styleChanged {
+                // Replacing attributed text resets paragraph style and font;
+                // do it only on real text/font/theme changes.
                 textView.attributedText = highlightedText()
             } else {
                 applyHighlight(highlightedText(), to: textView)
             }
             textView.typingAttributes = typingAttributes
             textView.selectedRange = clamped(selection, in: textView)
+        } else {
+            textView.backgroundColor = theme.background.uiColor
+            if overlayChanged
+                || coordinator.lastDisplayCurrentLine != displayCurrentLine {
+                applyOverlayChange(in: textView, coordinator: coordinator)
+            }
         }
         coordinator.lastDisplayCurrentLine = displayCurrentLine
         coordinator.lastMatchRanges = matchRanges
@@ -2621,6 +2840,10 @@ private struct CodeTextView: UIViewRepresentable {
         var pendingProjection: EditorAssist.FoldProjection?
         /// 放行系统编辑时记录的显示坐标编辑，didChange 映射回源码。
         var pendingDisplayEdit: (range: NSRange, replacement: String)?
+        /// 大文件延后高亮任务：连续输入只跑最后一次。
+        private var pendingHighlightWorkItem: DispatchWorkItem?
+        /// 合并滚动回调：一帧只同步一次滚动偏移到 SwiftUI 行号槽。
+        private var scrollUpdateScheduled = false
 
         init(_ parent: CodeTextView) {
             self.parent = parent
@@ -2773,17 +2996,22 @@ private struct CodeTextView: UIViewRepresentable {
                 updateCursor(textView)
                 // 重新高亮并恢复光标（匹配/括号区间随即由
                 // updateUIView 按新文本与光标刷新）。
-                parent.applyHighlight(
-                    SwiftHighlighter.highlight(
-                        newDisplay, currentLine: parent.displayCurrentLine,
-                        fontSize: parent.fontSize, theme: parent.theme,
-                        matchRanges: parent.matchRanges,
-                        activeMatchRange: parent.activeMatchRange,
-                        bracketRanges: parent.bracketRanges,
-                        unmatchedBracketRange: parent.unmatchedBracketRange
-                    ),
-                    to: textView
-                )
+                if newDisplay.utf16.count > EditorMetrics.deferredHighlightThreshold {
+                    scheduleDeferredHighlight(for: textView, text: newDisplay)
+                } else {
+                    cancelPendingHighlight()
+                    parent.applyHighlight(
+                        SwiftHighlighter.highlight(
+                            newDisplay, currentLine: parent.displayCurrentLine,
+                            fontSize: parent.fontSize, theme: parent.theme,
+                            matchRanges: parent.matchRanges,
+                            activeMatchRange: parent.activeMatchRange,
+                            bracketRanges: parent.bracketRanges,
+                            unmatchedBracketRange: parent.unmatchedBracketRange
+                        ),
+                        to: textView
+                    )
+                }
                 lastDisplayText = newDisplay
                 return
             }
@@ -2821,6 +3049,42 @@ private struct CodeTextView: UIViewRepresentable {
             )
         }
 
+        func cancelPendingHighlight() {
+            pendingHighlightWorkItem?.cancel()
+            pendingHighlightWorkItem = nil
+        }
+
+        /// 大文件输入时合并高亮：停手约 0.15 秒后只做一次全量着色，
+        /// 输入过程中保留 UIKit 继承的输入属性，不卡主线程。
+        private func scheduleDeferredHighlight(
+            for textView: UITextView, text: String
+        ) {
+            cancelPendingHighlight()
+            let work = DispatchWorkItem { [weak self, weak textView] in
+                guard let self, let textView, textView.text == text else {
+                    return
+                }
+                self.pendingHighlightWorkItem = nil
+                self.parent.applyHighlight(
+                    SwiftHighlighter.highlight(
+                        text, currentLine: self.parent.displayCurrentLine,
+                        fontSize: self.parent.fontSize,
+                        theme: self.parent.theme,
+                        matchRanges: self.parent.matchRanges,
+                        activeMatchRange: self.parent.activeMatchRange,
+                        bracketRanges: self.parent.bracketRanges,
+                        unmatchedBracketRange: self.parent.unmatchedBracketRange
+                    ),
+                    to: textView
+                )
+                self.lastDisplayText = text
+            }
+            pendingHighlightWorkItem = work
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + 0.15, execute: work
+            )
+        }
+
         /// 在源码坐标上应用一次编辑：平移折叠头行、重算投影、
         /// 同步绑定与显示。匹配/括号高亮先清空，updateUIView
         /// 按新文本刷新（last* 已重置，保证它会重绘）。
@@ -2829,6 +3093,7 @@ private struct CodeTextView: UIViewRepresentable {
             sourceCursorOffset: Int? = nil,
             displaySelectionOverride: NSRange? = nil
         ) {
+            cancelPendingHighlight()
             let source = parent.text
             let newSource = edit.applying(to: source)
             guard newSource != source else { return }
@@ -2958,8 +3223,16 @@ private struct CodeTextView: UIViewRepresentable {
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             let offset = scrollView.contentOffset.y
             guard abs(offset - parent.scrollOffsetY) > 0.5 else { return }
-            DispatchQueue.main.async { [weak self] in
-                self?.parent.scrollOffsetY = offset
+            guard !scrollUpdateScheduled else { return }
+            scrollUpdateScheduled = true
+            DispatchQueue.main.async { [weak self, weak scrollView] in
+                guard let self else { return }
+                self.scrollUpdateScheduled = false
+                guard let scrollView else { return }
+                let latest = scrollView.contentOffset.y
+                if abs(latest - self.parent.scrollOffsetY) > 0.5 {
+                    self.parent.scrollOffsetY = latest
+                }
             }
         }
 
@@ -3012,29 +3285,6 @@ private struct CodeTextView: UIViewRepresentable {
 // MARK: - Swift 语法高亮
 
 enum SwiftHighlighter {
-    private static let keywords: Set<String> = [
-        "associatedtype", "class", "deinit", "enum", "extension", "fileprivate",
-        "func", "import", "init", "inout", "internal", "let", "open", "operator",
-        "private", "precedencegroup", "protocol", "public", "rethrows", "static",
-        "struct", "subscript", "typealias", "var", "break", "case", "catch",
-        "continue", "default", "defer", "do", "else", "fallthrough", "for",
-        "guard", "if", "in", "repeat", "return", "switch", "throw", "where",
-        "while", "as", "Any", "false", "is", "nil", "self", "Self", "super",
-        "throws", "true", "try", "async", "await", "actor", "some", "any",
-        "weak", "unowned", "lazy", "final", "override", "required", "convenience",
-        "mutating", "nonmutating", "optional", "indirect", "isolated", "nonisolated",
-        // 其他常见语言的关键字（JS/TS/C/C++/Python 等）
-        "function", "const", "export", "from", "interface", "extends",
-        "implements", "new", "this", "null", "undefined", "typeof", "instanceof",
-        "void", "int", "float", "double", "char", "bool", "long", "short",
-        "unsigned", "signed", "sizeof", "template", "namespace", "using",
-        "virtual", "explicit", "inline", "constexpr", "auto", "def", "elif",
-        "lambda", "pass", "with", "yield", "global", "nonlocal", "None",
-        "True", "False", "not", "and", "or", "print", "package", "go",
-        "select", "chan", "range", "type", "match", "fn", "pub", "impl",
-        "trait", "use", "mod", "crate", "unsafe"
-    ]
-
     static func highlight(
         _ source: String,
         currentLine: Int?,
@@ -3058,17 +3308,13 @@ enum SwiftHighlighter {
         let fullRange = NSRange(location: 0, length: result.length)
         guard fullRange.length > 0 else { return result }
 
-        // 顺序：先类型/数字/关键字/属性，最后字符串与注释覆盖，避免注释里误染。
-        // 正则全部只编译一次（以前每次高亮都重新编译 8 条正则，
-        // 大文件每敲一个字都卡一下的主因之一）。
-        apply(Self.typeRegex, color: theme.type.uiColor, to: result, range: fullRange)
-        apply(Self.numberRegex, color: theme.number.uiColor, to: result, range: fullRange)
-        apply(Self.atRegex, color: theme.attribute.uiColor, to: result, range: fullRange)
-        apply(Self.hashRegex, color: theme.attribute.uiColor, to: result, range: fullRange)
-        applyKeywordPass(to: result, range: fullRange, color: theme.keyword.uiColor)
-        apply(Self.stringRegex, color: theme.string.uiColor, to: result, range: fullRange)
-        apply(Self.lineCommentRegex, color: theme.comment.uiColor, to: result, range: fullRange)
-        apply(Self.blockCommentRegex, color: theme.comment.uiColor, to: result, range: fullRange)
+        // 单次扫描词法着色（注释/字符串整段跳过，不再跑 8 条正则）。
+        // 大文件每敲一个字只做一次线性扫描，滚动不再触发重高亮。
+        for run in SwiftSyntaxLexer.coloredRuns(in: source, theme: theme) {
+            result.addAttribute(
+                .foregroundColor, value: run.color, range: run.range
+            )
+        }
 
         if let currentLine {
             let lineRange = rangeOfLine(currentLine, in: source)
@@ -3131,33 +3377,6 @@ enum SwiftHighlighter {
         else { return nil }
         let size = min(range.length, length - range.location)
         return NSRange(location: range.location, length: size)
-    }
-
-    private static let typeRegex = try! NSRegularExpression(pattern: #"\b[A-Z][A-Za-z0-9_]*\b"#)
-    private static let numberRegex = try! NSRegularExpression(pattern: #"\b\d[\d_]*(?:\.\d+)?\b"#)
-    private static let atRegex = try! NSRegularExpression(pattern: #"@[A-Za-z_][A-Za-z0-9_]*"#)
-    private static let hashRegex = try! NSRegularExpression(pattern: #"#[A-Za-z_][A-Za-z0-9_]*"#)
-    private static let keywordRegex = try! NSRegularExpression(pattern: #"\b[A-Za-z_][A-Za-z0-9_]*\b"#)
-    private static let stringRegex = try! NSRegularExpression(pattern: #""(?:\\.|[^"\\\n])*""#)
-    private static let lineCommentRegex = try! NSRegularExpression(pattern: #"//[^\n]*"#)
-    private static let blockCommentRegex = try! NSRegularExpression(pattern: #"/\*[\s\S]*?\*/"#)
-
-    private static func apply(_ regex: NSRegularExpression, color: UIColor, to string: NSMutableAttributedString, range: NSRange) {
-        regex.enumerateMatches(in: string.string, range: range) { match, _, _ in
-            guard let match else { return }
-            string.addAttribute(.foregroundColor, value: color, range: match.range)
-        }
-    }
-
-    private static func applyKeywordPass(to string: NSMutableAttributedString, range: NSRange, color: UIColor) {
-        let source = string.string as NSString
-        keywordRegex.enumerateMatches(in: string.string, range: range) { match, _, _ in
-            guard let match else { return }
-            let word = source.substring(with: match.range)
-            if keywords.contains(word) {
-                string.addAttribute(.foregroundColor, value: color, range: match.range)
-            }
-        }
     }
 
     private static func rangeOfLine(_ line: Int, in source: String) -> NSRange {
