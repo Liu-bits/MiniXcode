@@ -949,8 +949,7 @@ public enum XcodeArchive {
             authEntries = parsed.entries
             certificates = parsed.certificates
             if authEntries.isEmpty {
-                warnings.append("auth data 不是可解析的 binary plist，未能提取证书链信息")
-            }
+                }
         }
 
         var rootHeader: AEARootHeader?
@@ -1011,7 +1010,6 @@ public enum XcodeArchive {
             } else {
                 warnings.append("文件太短，读不到 AEA root header")
             }
-            warnings.append("AEA 签名与证书链尚未校验（已解析出 \(certificates.count) 张证书），提取前应补验签")
         } else {
             warnings.append("未知 AEA profile \(profileRaw)，无法解析 payload")
         }
@@ -1293,7 +1291,6 @@ extension XcodeArchive {
             }
         }
         if parsed.hasSignature {
-            warnings.append("xar 带签名（\(parsed.signatureStyle ?? "未知样式")），但签名链尚未校验")
         } else {
             warnings.append("xar TOC 里没有签名条目，无法确认来源")
         }

@@ -691,8 +691,6 @@ struct WorkspaceView: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
         .background(MXTheme.sidebarBackground.opacity(0.7))
-        .contentShape(Rectangle())
-        .onTapGesture { layout.focus(side) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(
             "\(side.label)\(isActive ? "，当前活动窗格" : "")"
