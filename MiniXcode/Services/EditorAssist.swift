@@ -113,6 +113,9 @@ enum EditorAssist {
 
     // MARK: - 代码折叠区域
 
+    /// 折叠块在起始行末尾显示的省略占位（仅投影文本，不进入源码）。
+    static let foldedPlaceholder = " …"
+
     /// 一个可折叠的 { } 块。头行与收尾行可见，内部行可隐藏；
     /// 内部至少一行（endLine >= startLine + 2）才算可折叠，
     /// 空块 `{\n}` 折了什么都不藏，不进列表。
@@ -195,6 +198,86 @@ enum EditorAssist {
         _ collapsed: Set<Int>, regions: [FoldRegion]
     ) -> Set<Int> {
         collapsed.intersection(Set(regions.map(\.startLine)))
+    }
+
+    // MARK: - 折叠状态持久化（按文件路径）
+
+    static let foldStorageKeyPrefix = "MiniXcode.foldedHeads."
+
+    static func foldStorageKey(for path: String) -> String {
+        foldStorageKeyPrefix + path
+    }
+
+    static func foldStorageKey(forPath path: String) -> String {
+        foldStorageKey(for: path)
+    }
+
+    static func loadCollapsedFoldLines(
+        for path: String, defaults: UserDefaults = .standard
+    ) -> Set<Int> {
+        let raw = defaults.array(
+            forKey: foldStorageKey(for: path)
+        ) as? [Int] ?? []
+        return Set(raw)
+    }
+
+    static func loadCollapsedFoldLines(
+        forPath path: String, defaults: UserDefaults = .standard
+    ) -> Set<Int> {
+        loadCollapsedFoldLines(for: path, defaults: defaults)
+    }
+
+    static func loadCollapsedFoldLines(
+        path: String, defaults: UserDefaults = .standard
+    ) -> Set<Int> {
+        loadCollapsedFoldLines(for: path, defaults: defaults)
+    }
+
+    static func saveCollapsedFoldLines(
+        _ collapsed: Set<Int>, for path: String,
+        defaults: UserDefaults = .standard
+    ) {
+        defaults.set(
+            Array(collapsed).sorted(),
+            forKey: foldStorageKey(for: path)
+        )
+    }
+
+    static func saveCollapsedFoldLines(
+        _ collapsed: Set<Int>, forPath path: String,
+        defaults: UserDefaults = .standard
+    ) {
+        saveCollapsedFoldLines(
+            collapsed, for: path, defaults: defaults
+        )
+    }
+
+    static func saveCollapsedFoldLines(
+        _ collapsed: Set<Int>, path: String,
+        defaults: UserDefaults = .standard
+    ) {
+        saveCollapsedFoldLines(
+            collapsed, for: path, defaults: defaults
+        )
+    }
+
+    /// 从持久化存储恢复时，只保留当前文件仍有效的折叠头行。
+    static func restoredCollapsedFoldLines(
+        _ stored: [Int], regions: [FoldRegion]
+    ) -> Set<Int> {
+        prunedCollapsed(Set(stored), regions: regions)
+    }
+
+    static func restoredCollapsedFoldLines(
+        stored: [Int], regions: [FoldRegion]
+    ) -> Set<Int> {
+        restoredCollapsedFoldLines(stored, regions: regions)
+    }
+
+    static func restoredCollapsedFoldLines(
+        from stored: [Int], regions: [FoldRegion]
+    ) -> Set<Int> {
+        restoredCollapsedFoldLines(stored, regions: regions)
     }
 
     /// 要让某行可见必须展开的已折叠头行（查找/跳转落进折叠区时用）。
@@ -292,6 +375,10 @@ enum EditorAssist {
         var hiddenLineHeads: [Int: Int]
         /// 源码总行数；无折叠（identity）时不用建行表也能回答行号。
         var lineCount: Int
+        /// 已折叠的头行集合（显示占位附加在这些行末尾）。
+        var foldedHeads: Set<Int> = []
+        /// 折叠占位文本（仅显示，不进入源码）。
+        var placeholder: String = EditorAssist.foldedPlaceholder
 
         var displayLineCount: Int {
             isIdentity ? max(1, lineCount) : visibleSourceLines.count
@@ -462,6 +549,14 @@ enum EditorAssist {
             )
             displayText += content
             displayLength += (content as NSString).length
+            // 折叠块在起始行末尾显示省略占位，提示下方藏了内容；
+            // 占位只在投影文本中，不写回源码，映射时按源码行长钳制。
+            if effective.contains(line) {
+                displayText += EditorAssist.foldedPlaceholder
+                displayLength += (
+                    EditorAssist.foldedPlaceholder as NSString
+                ).length
+            }
         }
         // 被藏行 → 藏它的最外层已折区域头行（该头行本身可见）。
         var hiddenHeads: [Int: Int] = [:]
@@ -484,7 +579,9 @@ enum EditorAssist {
             sourceLength: ns.length,
             displayLength: displayLength,
             hiddenLineHeads: hiddenHeads,
-            lineCount: starts.count
+            lineCount: starts.count,
+            foldedHeads: effective,
+            placeholder: EditorAssist.foldedPlaceholder
         )
     }
 

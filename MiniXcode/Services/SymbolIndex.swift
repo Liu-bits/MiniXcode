@@ -172,6 +172,49 @@ enum SwiftSourceMask {
                 i = j
                 continue
             }
+            // 字符字面量（C/C++/Java 等的 'a' / '\n' / '\''）：
+            // 整段遮罩，避免字符里的括号被误算为代码块。
+            if c == 0x27 { // '
+                // 只把真正的一字符/转义字符字面量当字符串遮罩，
+                // 避免 Swift 代码里 stray apostrophe 或 C++ 数字
+                // 分隔符 `1'000'000` 被误吞成“字符字面量”。
+                var j = i + 1
+                var valid = false
+                if j < units.count, units[j] != newline {
+                    if units[j] == 0x5C { // 反斜杠转义
+                        j += 1
+                        if j < units.count {
+                            if units[j] == 0x75 { // \u{...}
+                                j += 1
+                                if j < units.count,
+                                   units[j] == 0x7B { // {
+                                    while j < units.count,
+                                          units[j] != 0x7D { // }
+                                        j += 1
+                                    }
+                                    if j < units.count { j += 1 }
+                                } else if j < units.count {
+                                    j += 1
+                                }
+                            } else {
+                                j += 1
+                            }
+                        }
+                    } else {
+                        j += 1
+                    }
+                    if j < units.count, units[j] == 0x27 {
+                        valid = true
+                        j += 1
+                    }
+                }
+                if valid {
+                    blank(i..<min(j, units.count))
+                    i = j
+                    continue
+                }
+                // 不是合法字符字面量：按普通代码处理，不遮罩。
+            }
             // 字符串：可选 # 前缀（原始字符串）+ " 或 """
             var hashCount = 0
             var quoteIndex = i

@@ -335,9 +335,10 @@ struct WorkspaceView: View {
                     content: file.content,
                     currentLine: outlineSide == .primary
                         ? store.currentLine
-                        : layout.secondary.currentLine
+                        : layout.secondary.currentLine,
+                    projectFiles: store.fileSnapshots
                 ) { entry in
-                    jumpInPane(to: entry, file: file, side: outlineSide)
+                    jumpInPane(to: entry, side: outlineSide)
                 }
             } else {
                 Text("文件已不在项目中")
@@ -1029,22 +1030,41 @@ struct WorkspaceView: View {
 
     /// 大纲/面包屑跳转：在所在窗格内定位，不动另一窗格。
     private func jumpInPane(
-        to entry: OutlineEntry, file: FileNode, side: EditorPaneSide
+        to entry: OutlineEntry, file: FileNode? = nil, side: EditorPaneSide
     ) {
+        let currentPath = file?.relativePath
+            ?? outlineFileID.flatMap { store.node(id: $0)?.relativePath }
+            ?? (side == .primary
+                ? store.selectedFile?.relativePath
+                : secondaryFile?.relativePath)
+            ?? ""
+        let targetPath = FileOutline.jumpTargetPath(
+            for: entry, fallback: currentPath
+        )
+        guard let target = store.allFiles.first(where: {
+            $0.relativePath == targetPath
+        }) else { return }
         let request = store.makeJumpRequest(
-            filePath: file.relativePath,
+            filePath: target.relativePath,
             range: entry.nameRange,
             line: entry.line
         )
         if side == .primary {
-            store.currentLine = entry.line
-            store.pendingDefinitionJump = request
+            // 跨文件时真正打开目标文件并定位；同文件也走同一路径，
+            // 保证选中与高亮一致。
+            _ = store.jumpToLocation(
+                filePath: target.relativePath, range: entry.nameRange,
+                line: entry.line
+            )
         } else {
             layout.focus(.secondary)
+            layout.openInSecondary(fileID: target.id)
             layout.setSecondaryCurrentLine(entry.line)
             secondaryJump = request
         }
     }
+
+
 
     /// 跳转定义：主窗格走 store 既有流程；副窗格在副窗格内
     /// 打开定义文件并定位，不抢主窗格选中。

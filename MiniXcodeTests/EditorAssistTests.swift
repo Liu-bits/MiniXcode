@@ -290,7 +290,7 @@ final class EditorAssistTests: XCTestCase {
             """
             struct ContentView: View {
                 var body: some View {
-                    VStack {
+                    VStack { …
                     }
                 }
             }
