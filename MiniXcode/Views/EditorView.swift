@@ -284,6 +284,12 @@ struct EditorView: View {
                 keyboardShortcuts
             }
         }
+        .task(id: file.id) {
+            // 切换文件立即给出折叠区域（不等防抖），行号槽箭头马上可用；
+            // 即使两个文件内容恰好相同也能刷新。
+            deferredFoldRegions = codeAssistEnabled
+                ? assistCache.regions(content: file.content) : []
+        }
         .task(id: file.content) {
             // 打字时持续取消；停手 150ms 后才扫一次折叠区域。
             try? await Task.sleep(nanoseconds: 150_000_000)
