@@ -14,7 +14,21 @@ workflows:
         script: |
           set -euo pipefail
           mkdir -p build
-          SIM_ID=$(xcrun simctl list devices available | grep -E 'iPhone' | head -1 | grep -Eo '[0-9A-Fa-f-]{36}' | head -1) || true
+          SIM_ID=""
+          CURRENT_RT_OK=0
+          while IFS= read -r line; do
+            if [[ "$line" == "== iOS "* ]]; then
+              rt=$(printf '%s' "$line" | sed -E 's/== iOS ([0-9]+)\..* ==/\1/')
+              if [[ "$rt" =~ ^[0-9]+$ && "$rt" -ge 16 ]]; then
+                CURRENT_RT_OK=1
+              else
+                CURRENT_RT_OK=0
+              fi
+            elif [[ $CURRENT_RT_OK -eq 1 && "$line" == *iPhone* ]]; then
+              SIM_ID=$(printf '%s' "$line" | grep -Eo '[0-9A-Fa-f-]{36}' | head -1) || true
+              [[ -n "$SIM_ID" ]] && break
+            fi
+          done < <(xcrun simctl list devices available)
           echo "Simulator ID: $SIM_ID"
           if [ -z "$SIM_ID" ]; then
             echo "No available iPhone simulator found" >&2
