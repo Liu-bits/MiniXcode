@@ -335,16 +335,28 @@ struct EditorView: View {
         }
         .task(id: file.id) {
             // 切换文件立即给出折叠区域（不等防抖），行号槽箭头马上可用；
-            // 即使两个文件内容恰好相同也能刷新。
-            deferredFoldRegions = codeAssistEnabled
-                ? assistCache.regions(content: file.content) : []
+            // 即使两个文件内容恰好相同也能刷新。大文件扫描放后台，
+            // 避免切文件时主线程被整文件遮罩扫描卡住。
+            let content = file.content
+            let enabled = codeAssistEnabled
+            let regions = await Task.detached(priority: .userInitiated) {
+                enabled ? EditorAssist.foldRegions(in: content) : []
+            }.value
+            guard !Task.isCancelled else { return }
+            deferredFoldRegions = regions
         }
         .task(id: file.content) {
             // 打字时持续取消；停手 150ms 后才扫一次折叠区域。
             try? await Task.sleep(nanoseconds: 150_000_000)
             guard !Task.isCancelled else { return }
-            deferredFoldRegions = codeAssistEnabled
-                ? assistCache.regions(content: file.content) : []
+            // 大文件扫描放后台，主线程只接收结果，避免敲字卡顿。
+            let content = file.content
+            let enabled = codeAssistEnabled
+            let regions = await Task.detached(priority: .utility) {
+                enabled ? EditorAssist.foldRegions(in: content) : []
+            }.value
+            guard !Task.isCancelled else { return }
+            deferredFoldRegions = regions
         }
         .alert("跳转到行", isPresented: $showGoToLine) {
             TextField("行号（1–\(lineCount)）", text: $goToLineText)

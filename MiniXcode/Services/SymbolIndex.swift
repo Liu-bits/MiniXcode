@@ -172,6 +172,28 @@ enum SwiftSourceMask {
                 i = j
                 continue
             }
+            // 字符字面量（C/C++/Java 等的 'a' / '\n' / '\''）：
+            // 整段遮罩，避免字符里的括号被误算为代码块。
+            if c == 0x27 { // '
+                var j = i + 1
+                while j < units.count {
+                    if units[j] == 0x5C { // 反斜杠转义
+                        j += 2
+                        continue
+                    }
+                    if units[j] == 0x27 {
+                        j += 1
+                        break
+                    }
+                    if units[j] == newline {
+                        break // 未闭合，到行尾为止
+                    }
+                    j += 1
+                }
+                blank(i..<min(j, units.count))
+                i = j
+                continue
+            }
             // 字符串：可选 # 前缀（原始字符串）+ " 或 """
             var hashCount = 0
             var quoteIndex = i
