@@ -14,28 +14,51 @@ workflows:
         script: |
           set -euo pipefail
           mkdir -p build
-          SIM_ID=""
-          CURRENT_RT_OK=0
-          while IFS= read -r line; do
-            if [[ "$line" == "== iOS "* ]]; then
-              rt=$(printf '%s' "$line" | sed -E 's/== iOS ([0-9]+)\..* ==/\1/')
-              if [[ "$rt" =~ ^[0-9]+$ && "$rt" -ge 16 ]]; then
-                CURRENT_RT_OK=1
-              else
-                CURRENT_RT_OK=0
-              fi
-            elif [[ $CURRENT_RT_OK -eq 1 && "$line" == *iPhone* ]]; then
-              SIM_ID=$(printf '%s' "$line" | grep -Eo '[0-9A-Fa-f-]{36}' | head -1) || true
-              if [[ -n "$SIM_ID" ]]; then
-                break
-              fi
-            fi
-          done < <(xcrun simctl list devices available)
-          echo "Simulator ID: $SIM_ID"
-          if [ -z "$SIM_ID" ]; then
-            echo "No available iPhone simulator found" >&2
+          SIM_INFO=$(xcrun simctl list devices available -j | python3 -c '
+          import json, re, sys
+          try:
+              data = json.load(sys.stdin)
+          except Exception as e:
+              sys.stderr.write("Failed to parse simctl JSON: %s\n" % e)
+              sys.exit(1)
+          devices = data.get("devices", {})
+          candidates = []
+          for runtime, devlist in devices.items():
+              if "iOS" not in runtime:
+                  continue
+              m = re.search(r"iOS-(\d+)(?:-(\d+))?", runtime)
+              if not m:
+                  continue
+              major = int(m.group(1))
+              minor = int(m.group(2)) if m.group(2) else 0
+              if major < 16:
+                  continue
+              for d in (devlist or []):
+                  if not d.get("isAvailable"):
+                      continue
+                  name = d.get("name", "")
+                  if not name.startswith("iPhone"):
+                      continue
+                  udid = d.get("udid") or d.get("UDID")
+                  if not udid:
+                      continue
+                  candidates.append((major, minor, udid, name, "iOS %d.%d" % (major, minor)))
+          if not candidates:
+              sys.exit(1)
+          candidates.sort(key=lambda c: (c[0], c[1]), reverse=True)
+          best = candidates[0]
+          print("%s|%s|%s" % (best[2], best[3], best[4]))
+          ' ) || true
+          if [ -z "$SIM_INFO" ]; then
+            echo "No available iPhone simulator found (iOS >= 16)" >&2
+            echo "--- xcrun simctl list devices available ---" >&2
+            xcrun simctl list devices available >&2 || true
             exit 1
           fi
+          SIM_ID=$(printf '%s' "$SIM_INFO" | cut -d'|' -f1)
+          SIM_NAME=$(printf '%s' "$SIM_INFO" | cut -d'|' -f2)
+          SIM_RUNTIME=$(printf '%s' "$SIM_INFO" | cut -d'|' -f3)
+          echo "Selected simulator: $SIM_NAME ($SIM_RUNTIME) udid=$SIM_ID"
           rm -rf build/TestResults.xcresult
           set +e
           xcodebuild test \
