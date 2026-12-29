@@ -78,9 +78,23 @@ enum EditorAssist {
     static func bracketMatch(
         in text: String, cursorOffset: Int
     ) -> BracketMatch? {
+        // 先看光标左右是不是括号字符：绝大多数光标位置都不是，
+        // 直接返回 nil，不用为一次光标移动遮罩并复制整份源码。
+        let ns = text as NSString
+        let cursor = min(max(0, cursorOffset), ns.length)
+        let candidates = [cursor - 1, cursor]
+        var adjacentBracket = false
+        for candidate in candidates
+        where candidate >= 0 && candidate < ns.length {
+            let unit = ns.character(at: candidate)
+            if openers.contains(unit) || closers.contains(unit) {
+                adjacentBracket = true
+                break
+            }
+        }
+        guard adjacentBracket else { return nil }
         let units = Array(SwiftSourceMask.mask(text).utf16)
-        let cursor = min(max(0, cursorOffset), units.count)
-        for candidate in [cursor - 1, cursor] {
+        for candidate in candidates {
             guard candidate >= 0, candidate < units.count else { continue }
             let unit = units[candidate]
             guard openers.contains(unit) || closers.contains(unit)
