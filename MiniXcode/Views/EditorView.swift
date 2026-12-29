@@ -172,8 +172,8 @@ struct EditorView: View {
 
     private var matches: [NSRange] {
         guard showFindBar else { return [] }
-        return EditorSearch.matches(
-            of: findQuery, in: file.content,
+        return assistCache.matches(
+            content: file.content, query: findQuery,
             caseSensitive: caseSensitive, wholeWord: wholeWord
         )
     }
@@ -2382,6 +2382,11 @@ private final class EditorAssistCache {
     private var bracketContent: String?
     private var bracketCursor = -1
     private var cachedBracket: EditorAssist.BracketMatch?
+    private var matchContent: String?
+    private var matchQuery = ""
+    private var matchCaseSensitive = false
+    private var matchWholeWord = false
+    private var cachedMatches: [NSRange] = []
 
     func regions(content: String) -> [EditorAssist.FoldRegion] {
         if regionsContent == content { return cachedRegions }
@@ -2422,6 +2427,30 @@ private final class EditorAssistCache {
         bracketCursor = cursorOffset
         cachedBracket = match
         return match
+    }
+
+    /// 查找结果缓存：光标移动/选区变化会重算编辑器 body，
+    /// 查询与文本都没变时直接复用，不再每次重新扫描全文。
+    func matches(
+        content: String, query: String,
+        caseSensitive: Bool, wholeWord: Bool
+    ) -> [NSRange] {
+        if matchContent == content,
+           matchQuery == query,
+           matchCaseSensitive == caseSensitive,
+           matchWholeWord == wholeWord {
+            return cachedMatches
+        }
+        let result = EditorSearch.matches(
+            of: query, in: content,
+            caseSensitive: caseSensitive, wholeWord: wholeWord
+        )
+        matchContent = content
+        matchQuery = query
+        matchCaseSensitive = caseSensitive
+        matchWholeWord = wholeWord
+        cachedMatches = result
+        return result
     }
 }
 
