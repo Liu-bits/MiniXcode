@@ -2127,7 +2127,8 @@ final class WorkspaceStore: ObservableObject {
     /// 构建入口：真跑 CompilerPipeline（校验槽位 → 编译 → 链接 →
     /// 组装 → 签名 → 打包 IPA）。槽位不齐或编译器内部库未接入时
     /// 流水线如实失败，诊断/日志进「构建」页，不假装成功。
-    func run() {
+    @discardableResult
+    func run() -> Bool {
         startBuild(purpose: .run)
     }
 
@@ -2135,21 +2136,23 @@ final class WorkspaceStore: ObservableObject {
     /// 配置构建，成功后组装 .xcarchive 到构建页「归档」页签，
     /// 可再导出 IPA/ZIP。后端未接入时与构建一样如实失败，
     /// 不产假归档。真机目标说明见 RunDestinationGuide。
-    func archive() {
+    @discardableResult
+    func archive() -> Bool {
         startBuild(purpose: .archive)
     }
 
-    private func startBuild(purpose: BuildPurpose) {
-        guard !build.isBuilding, !debugger.state.isActive else { return }
+    @discardableResult
+    private func startBuild(purpose: BuildPurpose) -> Bool {
+        guard !build.isBuilding, !debugger.state.isActive else { return false }
         lastBuildPurpose = purpose
         guard let project = currentProject else {
             buildState = .failed
             log(.error, "还没有项目，先新建或打开一个项目。")
-            return
+            return false
         }
         saveAllDirty()
         // 保存后重新取项目，确保落盘的是最新内容。
-        guard let freshProject = currentProject else { return }
+        guard let freshProject = currentProject else { return false }
         let activeScheme = freshProject.selectedScheme
         // Run 优化以 Scheme 为准（构建页选择器改的也是 Scheme）；
         // Archive 用 Archive 配置默认优化，不覆盖 Run 的登记值。
@@ -2160,8 +2163,7 @@ final class WorkspaceStore: ObservableObject {
             build.optimization = activeScheme.optimization
         }
         log(.info, "\(purpose == .archive ? "Archive" : "Build") scheme \(scheme) → \(destination)（\(project.bundleIdentifier)）")
-        buildState = .building
-        build.startBuild(BuildInput(
+        let input = BuildInput(
             project: freshProject,
             slots: archiveSlots,
             slotRootURL: toolchainRoot,
@@ -2170,7 +2172,17 @@ final class WorkspaceStore: ObservableObject {
             optimization: optimization,
             scheme: activeScheme,
             purpose: purpose
-        ))
+        )
+        if BuildCoordinator.containsCFamilySources(in: freshProject) {
+            buildState = .failed
+            lastError = BuildCoordinator.cFamilyBuildUnsupportedMessage
+            log(.warning, BuildCoordinator.cFamilyBuildUnsupportedMessage)
+            build.startBuild(input)
+            return false
+        }
+        buildState = .building
+        build.startBuild(input)
+        return true
     }
 
     func stop() {

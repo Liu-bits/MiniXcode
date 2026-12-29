@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// 代码编辑器：行号 + 断点槽 + Swift 语法高亮 + 当前行高亮 +
+/// 代码编辑器：行号 + 断点槽 + Swift / C / C++ 语法高亮 + 当前行高亮 +
 /// 查找/替换栏 + 跳转行 + 代码补全 + 跳转定义 + 文档注释生成
 /// （⌥⌘/）+ 快速帮助（⌃⌘?）+ SwiftUI 预览分屏 +
 /// 代码折叠（行号槽箭头/右上角菜单/⌥⌘←→）+ 括号匹配高亮 +
@@ -546,6 +546,7 @@ struct EditorView: View {
                 // 字号必须与行号槽用同一设置，否则改字号后槽位错位。
                 fontSize: effectiveEditorFontSize,
                 theme: editorTheme,
+                fileExtension: file.fileExtension,
                 projection: projection,
                 codeAssistEnabled: codeAssistEnabled,
                 displayCurrentLine: displayCurrentLine,
@@ -902,6 +903,45 @@ struct EditorView: View {
         selectionRequest = SelectionRequest(
             range: range, token: selectionToken, focusEditor: true
         )
+    }
+
+    // MARK: - 行注释
+
+    private var canToggleLineComment: Bool {
+        MXSourceLanguage.supportsLineComments(fileExtension: file.fileExtension)
+    }
+
+    /// ⌘/：切换选区（无选区时当前行）的 // 行注释。
+    private func performToggleLineComment() {
+        if previewMode == .preview {
+            previewMode = .editor
+        }
+        guard canToggleLineComment else {
+            docMessageTitle = "行注释"
+            docMessage = "当前文件类型不支持 // 行注释。"
+            return
+        }
+        let selection = selectionRange.length > 0
+            || selectionRange.location == cursorOffset
+            ? selectionRange
+            : NSRange(location: cursorOffset, length: 0)
+        guard let edit = EditorAssist.toggleLineComment(
+            in: file.content, selection: selection,
+            fileExtension: file.fileExtension
+        ) else {
+            docMessageTitle = "行注释"
+            docMessage = "先把光标放到要注释的代码行，或选中多行代码。"
+            return
+        }
+        let newText = edit.applying(to: file.content)
+        lastAppliedCompletionText = newText
+        file.content = newText
+        onContentChanged()
+        completionArmed = false
+        completionDismissed = true
+        forceCompletion = false
+        selectionRange = edit.selection
+        selectSourceRange(edit.selection)
     }
 
     // MARK: - 代码格式化
@@ -1867,6 +1907,14 @@ struct EditorView: View {
                               systemImage: "checkmark.shield")
                     }
                 }
+                if canToggleLineComment {
+                    Divider()
+                    Button {
+                        performToggleLineComment()
+                    } label: {
+                        Label("切换行注释", systemImage: "text.bubble")
+                    }
+                }
                 if canFormatCurrentFile {
                     Divider()
                     Button {
@@ -2194,6 +2242,8 @@ struct EditorView: View {
             performQuickHelp()
         case .addDocComment:
             performAddDocComment()
+        case .toggleLineComment:
+            performToggleLineComment()
         case .formatDocument:
             performFormat(selectionOnly: false)
         case .formatSelection:
@@ -2578,6 +2628,7 @@ private struct CodeTextView: UIViewRepresentable {
     var fontSize: Double = AppSettings.defaultEditorFontSize
     /// 当前编辑器主题（背景/语法色/当前行都走它）。
     var theme: MXEditorTheme = .defaultDark
+    var fileExtension: String = "swift"
     var projection: EditorAssist.FoldProjection
     var codeAssistEnabled: Bool = true
     /// 当前行高亮用的显示行号（源码行被折叠藏住时为 nil）。
@@ -2644,7 +2695,8 @@ private struct CodeTextView: UIViewRepresentable {
             fontSize: fontSize, theme: theme,
             matchRanges: matchRanges, activeMatchRange: activeMatchRange,
             bracketRanges: bracketRanges,
-            unmatchedBracketRange: unmatchedBracketRange
+            unmatchedBracketRange: unmatchedBracketRange,
+            fileExtension: fileExtension
         )
     }
 
@@ -3095,7 +3147,8 @@ private struct CodeTextView: UIViewRepresentable {
                             matchRanges: parent.matchRanges,
                             activeMatchRange: parent.activeMatchRange,
                             bracketRanges: parent.bracketRanges,
-                            unmatchedBracketRange: parent.unmatchedBracketRange
+                            unmatchedBracketRange: parent.unmatchedBracketRange,
+                            fileExtension: parent.fileExtension
                         ),
                         to: textView
                     )
@@ -3161,7 +3214,8 @@ private struct CodeTextView: UIViewRepresentable {
                         matchRanges: self.parent.matchRanges,
                         activeMatchRange: self.parent.activeMatchRange,
                         bracketRanges: self.parent.bracketRanges,
-                        unmatchedBracketRange: self.parent.unmatchedBracketRange
+                        unmatchedBracketRange: self.parent.unmatchedBracketRange,
+                        fileExtension: self.parent.fileExtension
                     ),
                     to: textView
                 )
@@ -3215,7 +3269,8 @@ private struct CodeTextView: UIViewRepresentable {
             )
             let highlighted = SwiftHighlighter.highlight(
                 newProjection.displayText, currentLine: displayLine,
-                fontSize: parent.fontSize, theme: parent.theme
+                fontSize: parent.fontSize, theme: parent.theme,
+                fileExtension: parent.fileExtension
             )
             if displayUnchanged {
                 parent.applyHighlight(highlighted, to: textView)
@@ -3370,7 +3425,7 @@ private struct CodeTextView: UIViewRepresentable {
     }
 }
 
-// MARK: - Swift 语法高亮
+// MARK: - 语法高亮（Swift / C / C++ / 其他）
 
 enum SwiftHighlighter {
     static func highlight(
@@ -3381,7 +3436,8 @@ enum SwiftHighlighter {
         matchRanges: [NSRange] = [],
         activeMatchRange: NSRange? = nil,
         bracketRanges: [NSRange] = [],
-        unmatchedBracketRange: NSRange? = nil
+        unmatchedBracketRange: NSRange? = nil,
+        fileExtension: String = ""
     ) -> NSAttributedString {
         let font = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
         let paragraph = NSMutableParagraphStyle()
@@ -3398,7 +3454,10 @@ enum SwiftHighlighter {
 
         // 单次扫描词法着色（注释/字符串整段跳过，不再跑 8 条正则）。
         // 大文件每敲一个字只做一次线性扫描，滚动不再触发重高亮。
-        for run in SwiftSyntaxLexer.coloredRuns(in: source, theme: theme) {
+        let language = MXSourceLanguage.detect(fileExtension: fileExtension)
+        for run in SwiftSyntaxLexer.coloredRuns(
+            in: source, theme: theme, language: language
+        ) {
             result.addAttribute(
                 .foregroundColor, value: run.color, range: run.range
             )

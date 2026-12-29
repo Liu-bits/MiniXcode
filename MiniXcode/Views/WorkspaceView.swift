@@ -1128,6 +1128,10 @@ struct WorkspaceView: View {
             && MXCodeFormatter.supports(
                 fileExtension: file?.fileExtension ?? ""
             )
+        context.supportsLineComments = context.hasEditableFile
+            && MXSourceLanguage.supportsLineComments(
+                fileExtension: file?.fileExtension ?? ""
+            )
         context.isCurrentFileDirty = file?.isDirty == true
         context.hasAnyDirtyFile = store.allFiles.contains { $0.isDirty }
         context.isBuildActive = store.buildState.isActive
@@ -1331,7 +1335,7 @@ struct WorkspaceView: View {
             }
         case .findInFile, .findNext, .findPrevious,
              .goToLine, .goToDefinition, .quickHelp,
-             .addDocComment, .formatDocument, .formatSelection,
+             .addDocComment, .toggleLineComment, .formatDocument, .formatSelection,
              .lintCurrentFile,
              .renameSymbol, .extractMethod,
              .extractHints, .showCompletion, .dismissCompletion,
@@ -2203,6 +2207,7 @@ struct InspectorView: View {
     /// 打开工具链/签名材料导入页。
     var onOpenSlots: () -> Void = {}
     @State private var tab = 0
+    @State private var buildNotice: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -2233,6 +2238,17 @@ struct InspectorView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .background(MXTheme.sidebarBackground)
+        .alert(
+            "提示",
+            isPresented: Binding(
+                get: { buildNotice != nil },
+                set: { if !$0 { buildNotice = nil } }
+            )
+        ) {
+            Button("好", role: .cancel) { buildNotice = nil }
+        } message: {
+            Text(buildNotice ?? "")
+        }
     }
 
     private var fileInspector: some View {
@@ -2489,10 +2505,21 @@ struct InspectorView: View {
                 LabeledContent("IPA 产物", value: "\(store.build.artifacts.count) 个")
                 LabeledContent("Archive 归档", value: "\(store.build.archives.count) 个")
                 LabeledContent("运行目标", value: store.destination)
-                LabeledContent("编译器", value: store.build.backendName)
+                LabeledContent(
+                    "本机构建",
+                    value: store.build.capabilities.canCompileSwift
+                        ? "支持" : "暂不支持"
+                )
                 Text(store.build.capabilities.detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if let project = store.currentProject,
+                   BuildCoordinator.containsCFamilySources(in: project) {
+                    Text(BuildCoordinator.cFamilyBuildUnsupportedMessage)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 // ViewBuilder 直接子视图上限 10：按钮收进 Group，
                 // Section 子视图 11 -> 8，避免 buildBlock 无匹配重载。
                 Group {
@@ -2502,14 +2529,21 @@ struct InspectorView: View {
                         Label("打开构建页（诊断 / 日志 / 导出）", systemImage: "hammer")
                     }
                     Button {
-                        store.run()
+                        if !store.run(), let message = store.lastError {
+                            store.lastError = nil
+                            buildNotice = message
+                        }
                     } label: {
                         Label("立即构建", systemImage: "play.fill")
                     }
                     .disabled(store.build.isBuilding || store.currentProject == nil)
                     Button {
-                        store.archive()
-                        onOpenBuild()
+                        if store.archive() {
+                            onOpenBuild()
+                        } else if let message = store.lastError {
+                            store.lastError = nil
+                            buildNotice = message
+                        }
                     } label: {
                         Label("Archive 归档…", systemImage: "archivebox")
                     }

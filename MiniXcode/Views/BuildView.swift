@@ -82,7 +82,7 @@ struct BuildView: View {
                 }
             }
             .alert(
-                s.t("操作失败", "Action failed"),
+                s.t("提示", "Notice"),
                 isPresented: Binding(
                     get: { actionError != nil },
                     set: { if !$0 { actionError = nil } }
@@ -122,8 +122,12 @@ struct BuildView: View {
                     .controlSize(.small)
                 } else {
                     Button {
-                        store.archive()
-                        tab = 3
+                        if store.archive() {
+                            tab = 3
+                        } else if let message = store.lastError {
+                            actionError = message
+                            store.lastError = nil
+                        }
                     } label: {
                         Label("Archive", systemImage: "archivebox")
                     }
@@ -135,7 +139,10 @@ struct BuildView: View {
                         "Build with the Archive configuration into an .xcarchive"
                     ))
                     Button {
-                        store.run()
+                        if !store.run(), let message = store.lastError {
+                            actionError = message
+                            store.lastError = nil
+                        }
                     } label: {
                         Label(s.t("构建", "Build"), systemImage: "hammer.fill")
                     }
@@ -157,9 +164,25 @@ struct BuildView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Text("\(s.t("后端", "Backend"))：\(build.backendName) · \(build.capabilities.detail)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Group {
+                if let project = store.currentProject,
+                   BuildCoordinator.containsCFamilySources(in: project) {
+                    Label(
+                        s.t(
+                            "这个项目包含 C/C++ 文件：可以编辑，但当前版本不支持在设备上编译 C/C++。要生成 IPA，请在 Mac 上用 Xcode 构建。",
+                            "This project contains C/C++ files: you can edit them, but on-device C/C++ compilation is not supported in this version. Build the IPA with Xcode on a Mac."
+                        ),
+                        systemImage: "info.circle"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 2)
+                }
+                Text(build.capabilities.detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             if let scheme = store.selectedScheme {
                 Text("Scheme：\(scheme.name) · \(scheme.summaryText)"
                     + " · Archive \(scheme.archiveConfiguration.displayName)")
@@ -447,8 +470,8 @@ struct BuildView: View {
             if build.logEntries.isEmpty {
                 emptyState(
                     icon: "terminal",
-                    text: s.t("暂无构建日志。构建后每个阶段、进度与后端输出都会记在这里，并保存到下次打开。",
-                              "No build log yet. Every stage, progress update and backend output will be recorded here and kept for next launch.")
+                    text: s.t("暂无构建日志。构建后每个阶段、进度与输出都会记在这里，并保存到下次打开。",
+                              "No build log yet. Every stage, progress update and output will be recorded here and kept for next launch.")
                 )
             } else {
                 ScrollViewReader { proxy in
@@ -612,7 +635,10 @@ struct BuildView: View {
                 .font(.subheadline)
                 Spacer()
                 Button {
-                    store.archive()
+                    if !store.archive(), let message = store.lastError {
+                        actionError = message
+                        store.lastError = nil
+                    }
                 } label: {
                     Label("Archive", systemImage: "archivebox")
                 }

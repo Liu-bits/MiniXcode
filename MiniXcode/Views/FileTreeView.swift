@@ -525,7 +525,7 @@ struct FileTreeView: View {
         case "entitlements": return "lock.shield"
         case "xcstrings": return "globe"
         case "strings": return "text.quote"
-        case "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "m", "mm":
+        case "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "hxx", "m", "mm":
             return "curlybraces"
         case "metal": return "gearshape"
         case "png", "jpg", "jpeg": return "photo"
@@ -539,7 +539,7 @@ struct FileTreeView: View {
         case "swift": return .orange
         case "md": return .secondary
         case "json": return .yellow
-        case "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "m", "mm":
+        case "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "hxx", "m", "mm":
             return .blue
         case "metal": return .purple
         case "plist", "entitlements": return .blue
