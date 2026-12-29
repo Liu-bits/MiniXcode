@@ -207,7 +207,11 @@ final class ExtractionProgressReporter {
     func shouldReport(fraction: Double) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard fraction - lastFraction >= 0.01 || fraction >= 1 else { return false }
+        // 进度单调：1.0 只报一次，避免末尾零字节条目反复刷新主线程。
+        guard fraction > lastFraction else { return false }
+        guard fraction - lastFraction >= 0.01 || fraction >= 1 else {
+            return false
+        }
         lastFraction = fraction
         return true
     }
@@ -362,6 +366,8 @@ final class WorkspaceStore: ObservableObject {
     /// 文件选择器给的地址读不到时，复制到临时目录的副本。
     private var archiveTemporaryURL: URL?
     private var extractionCancellation: CancellationFlag?
+    /// 重新提取前的工具链状态：取消时恢复，不丢原来已就绪的工具链。
+    private var slotsBeforeExtraction: [ArchiveSlot]?
     private var lastDebuggerEventCount = 0
 
     init(
@@ -3185,6 +3191,7 @@ final class WorkspaceStore: ObservableObject {
             lastError = message
             return
         }
+        lastError = nil
         releaseArchiveAccess()
         archiveInfo = nil
         extractionPlan = nil
@@ -3276,7 +3283,9 @@ final class WorkspaceStore: ObservableObject {
         guard !archiveState.isBusy else { return }
         let flag = CancellationFlag()
         extractionCancellation = flag
+        lastError = nil
         archiveState = .extracting(fraction: 0, currentPath: "扫描内层条目…")
+        slotsBeforeExtraction = archiveSlots
         for kind in [ArchiveSlotKind.sdk, .frameworks, .swiftStandardLibrary] {
             updateSlot(ArchiveSlot(
                 kind: kind, state: .extracting(progress: 0),
@@ -3328,6 +3337,8 @@ final class WorkspaceStore: ObservableObject {
         info: XcodeArchiveInfo
     ) {
         extractionCancellation = nil
+        let previousSlots = slotsBeforeExtraction
+        slotsBeforeExtraction = nil
         switch result {
         case .success(let report):
             let probed = ArchiveSlotCatalog.probeInstalledPaths(under: toolchainRoot)
@@ -3365,6 +3376,16 @@ final class WorkspaceStore: ObservableObject {
             }
         case .failure(let failure):
             let message = failure.message
+            if message.contains("已取消") {
+                if let previousSlots {
+                    archiveSlots = previousSlots
+                    syncSigningSlot()
+                }
+                saveManifest()
+                archiveState = archiveInfo == nil ? .idle : .inspected
+                log(.info, "提取已取消，已保留原有工具链状态。")
+                return
+            }
             for kind in [ArchiveSlotKind.sdk, .frameworks, .swiftStandardLibrary] {
                 updateSlot(ArchiveSlot(
                     kind: kind,

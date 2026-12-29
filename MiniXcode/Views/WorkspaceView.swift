@@ -2529,6 +2529,7 @@ struct ProjectsView: View {
     @State private var githubRepoInput = ""
     @State private var githubBranch = ""
     @State private var showClearRecentsConfirm = false
+    @State private var createError: String?
     @State private var showZipImporter = false
     @State private var zipExportDocument: ZipFileDocument?
     @State private var zipExportFileName = "Project.zip"
@@ -2672,6 +2673,9 @@ struct ProjectsView: View {
                     Button("创建项目") {
                         if store.createProject(name: newProjectName, template: template) {
                             dismiss()
+                        } else {
+                            createError = store.lastError ?? "创建项目失败。"
+                            store.lastError = nil
                         }
                     }
                 } header: {
@@ -2846,6 +2850,14 @@ struct ProjectsView: View {
                 Button("取消", role: .cancel) { }
             } message: {
                 Text("只清打开记录，不删项目和文件本身。")
+            }
+            .alert("无法创建项目", isPresented: Binding(
+                get: { createError != nil },
+                set: { if !$0 { createError = nil } }
+            )) {
+                Button("好", role: .cancel) { createError = nil }
+            } message: {
+                Text(createError ?? "")
             }
             .navigationTitle("项目")
             .navigationBarTitleDisplayMode(.inline)

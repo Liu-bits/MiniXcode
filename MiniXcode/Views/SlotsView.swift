@@ -92,7 +92,7 @@ struct SlotsView: View {
                     .font(.headline)
             }
             Text(store.toolchainReady
-                ? "导入的 Xcode 安装包已提取完成，可以开始构建。"
+                ? "SDK 已提取完成，可以开始构建；打包可安装 IPA 还需要下方签名材料。"
                 : "导入 Xcode 的 .aea 或 .xip 安装包并提取 SDK 后即可使用。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -401,6 +401,10 @@ struct SlotsView: View {
             guard let url = urls.first else { return }
             // 真解析在 WorkspaceStore 里后台跑，解析成功后自动开始提取。
             store.importArchive(url: url)
+            if case .failed(let message) = store.archiveState {
+                importError = message
+                store.lastError = nil
+            }
         }
     }
 }

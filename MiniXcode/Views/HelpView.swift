@@ -103,8 +103,8 @@ struct HelpView: View {
                 }
                 Section {
                     Text(s.t(
-                        "帮助文档内置于 App，离线可看。内容只写已接通的功能，未接入的（本地编译器、模拟器、Apple 真服务登录、LLDB 真机调试）在对应文章里明说。",
-                        "Help is built into the app and works offline. It documents only what is wired up; what isn't (on-device compiler, simulator, Apple service sign-in, LLDB device debugging) is stated in the relevant articles."
+                        "帮助文档内置于 App，离线可看。内容只写已接通的功能，未接入的（本地编译器、模拟器、LLDB 真机调试）在对应文章里明说。",
+                        "Help is built into the app and works offline. It documents only what is wired up; what isn't (on-device compiler, simulator, LLDB device debugging) is stated in the relevant articles."
                     ))
                     .font(.caption)
                     .foregroundStyle(.secondary)
