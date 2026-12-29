@@ -1673,7 +1673,7 @@ extension MXCoverageReport {
     /// 文件级 CSV（覆盖率升序；百分数为纯数字便于再计算）。
     public func csvReport(chinese: Bool) -> String {
         var lines: [String] = []
-        lines.append([
+        let header: [String] = [
             chinese ? "target" : "target",
             chinese ? "文件" : "file",
             chinese ? "路径" : "path",
@@ -1684,11 +1684,12 @@ extension MXCoverageReport {
             chinese ? "函数数" : "functions",
             chinese ? "已覆盖函数" : "covered_functions",
             chinese ? "函数覆盖率%" : "function_coverage_percent",
-        ].map(csvEscaped).joined(separator: ","))
+        ]
+        lines.append(header.map(csvEscaped).joined(separator: ","))
         var query = MXCoverageFileQuery()
         query.sort = .coverageAscending
         for file in files(matching: query) {
-            lines.append([
+            let row: [String] = [
                 file.targetName,
                 file.name,
                 file.path,
@@ -1701,7 +1702,8 @@ extension MXCoverageReport {
                 file.functionCoverage.map {
                     MXCoverageFormat.percentNumber($0)
                 } ?? "",
-            ].map(csvEscaped).joined(separator: ","))
+            ]
+            lines.append(row.map(csvEscaped).joined(separator: ","))
         }
         return lines.joined(separator: "\n") + "\n"
     }
