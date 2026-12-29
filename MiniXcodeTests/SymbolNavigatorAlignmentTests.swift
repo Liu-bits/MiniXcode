@@ -49,4 +49,28 @@ final class SymbolNavigatorAlignmentTests: XCTestCase {
         let chain = FileOutline.symbolChain(nodes, atLine: 6)
         XCTAssertEqual(chain.map(\.entry.title), ["ContentView", "increment"])
     }
+
+    func testProjectScopeGroupsSymbolsByFile() {
+        let files = [
+            ProjectFileSnapshot(path: "A.swift", content: source),
+            ProjectFileSnapshot(path: "B.swift", content: "struct Beta {\n    var value = 1\n}\n")
+        ]
+        let nodes = FileOutline.buildProject(files: files)
+        XCTAssertEqual(nodes.map(\.entry.title), ["A.swift", "B.swift"])
+        XCTAssertTrue(nodes[0].children.contains { $0.entry.title == "ContentView" })
+        XCTAssertTrue(nodes[1].children.contains { $0.entry.title == "Beta" })
+    }
+
+    func testFunctionAndPropertyFilters() {
+        let nodes = FileOutline.build(path: "A.swift", content: source)
+        let functions = FileOutline.filtered(nodes, filter: .functions)
+        let functionRows = FileOutline.visibleRows(functions)
+        XCTAssertTrue(functionRows.contains { $0.node.entry.title == "helper" })
+        XCTAssertFalse(functionRows.contains { $0.node.entry.title == "count" })
+
+        let properties = FileOutline.filtered(nodes, filter: .properties)
+        let propertyRows = FileOutline.visibleRows(properties)
+        XCTAssertTrue(propertyRows.contains { $0.node.entry.title == "count" })
+        XCTAssertFalse(propertyRows.contains { $0.node.entry.title == "helper" })
+    }
 }

@@ -4,11 +4,20 @@ import SwiftUI
 /// 搜索、种类筛选、折叠展开，点条目跳到声明处并选中名字。
 /// 数据是 FileOutline 对打开时内容的一次扫描（弹层打开期间
 /// 编辑器在后面改不了，所以不做实时刷新；关掉重开即最新）。
+enum OutlineScope: String, CaseIterable, Equatable {
+    case currentFile = "当前文件"
+    case project = "全项目"
+
+    var title: String { rawValue }
+}
+
 struct OutlineView: View {
     let filePath: String
     let content: String
     /// 光标行（高亮光标所在的符号链）。
     var currentLine: Int?
+    /// 全项目范围用的文件快照；为空时全项目范围显示空状态。
+    var projectFiles: [ProjectFileSnapshot] = []
     /// 点条目跳转（调用方决定跳到哪个窗格/窗口）。
     var onJump: (OutlineEntry) -> Void
 
@@ -18,16 +27,19 @@ struct OutlineView: View {
     @State private var filter: OutlineFilter = .all
     @State private var collapsed: Set<String> = []
     @State private var isBuilding = false
+    @State private var scope: OutlineScope = .currentFile
 
     init(
         filePath: String,
         content: String,
         currentLine: Int? = nil,
+        projectFiles: [ProjectFileSnapshot] = [],
         onJump: @escaping (OutlineEntry) -> Void
     ) {
         self.filePath = filePath
         self.content = content
         self.currentLine = currentLine
+        self.projectFiles = projectFiles
         self.onJump = onJump
     }
 
@@ -57,10 +69,18 @@ struct OutlineView: View {
                 Divider()
                 contentList
             }
-            .task(id: "\(filePath)|\(content.count)|\(content.hashValue)") {
+            .task(id: "\(scope.rawValue)|\(filePath)|\(content.count)|\(content.hashValue)|\(projectFiles.count)") {
                 isBuilding = true
+                let snapshotFiles = projectFiles
                 let built = await Task.detached(priority: .userInitiated) {
-                    FileOutline.build(path: filePath, content: content)
+                    switch scope {
+                    case .currentFile:
+                        return FileOutline.build(
+                            path: filePath, content: content
+                        )
+                    case .project:
+                        return FileOutline.buildProject(files: snapshotFiles)
+                    }
                 }.value
                 outline = built
                 isBuilding = false
@@ -129,13 +149,30 @@ struct OutlineView: View {
             .padding(.vertical, 5)
             .mxGlassCapsule()
 
-            HStack(spacing: 8) {
-                Picker("种类", selection: $filter) {
-                    ForEach(OutlineFilter.allCases, id: \.self) { kind in
-                        Text(kind.label).tag(kind)
-                    }
+            Picker("范围", selection: $scope) {
+                ForEach(OutlineScope.allCases, id: \.self) { scope in
+                    Text(scope.title).tag(scope)
                 }
-                .pickerStyle(.segmented)
+            }
+            .pickerStyle(.segmented)
+
+            HStack(spacing: 8) {
+                Menu {
+                    ForEach(OutlineFilter.allCases, id: \.self) { kind in
+                        Button {
+                            filter = kind
+                        } label: {
+                            if filter == kind {
+                                Label(kind.label, systemImage: "checkmark")
+                            } else {
+                                Text(kind.label)
+                            }
+                        }
+                    }
+                } label: {
+                    Label(filter.label, systemImage: "line.3.horizontal.decrease")
+                }
+                .accessibilityLabel("种类筛选")
                 Text("\(FileOutline.symbolCount(outline)) 个符号")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -148,7 +185,43 @@ struct OutlineView: View {
 
     @ViewBuilder
     private var contentList: some View {
-        if !isSwift {
+        if scope == .project {
+            if projectFiles.isEmpty {
+                emptyState(
+                    icon: "folder",
+                    text: "项目里还没有 Swift 文件，没有可导航符号。"
+                )
+            } else if isBuilding {
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Text("正在扫描符号…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if outline.isEmpty {
+                emptyState(
+                    icon: "list.bullet.indent",
+                    text: "项目里还没有可导航的声明。"
+                )
+            } else if rows.isEmpty {
+                emptyState(
+                    icon: "magnifyingglass",
+                    text: "没有匹配「\(query)」的符号。"
+                )
+            } else {
+                List(rows) { row in
+                    outlineRow(row)
+                        .listRowInsets(EdgeInsets(
+                            top: 1, leading: 6, bottom: 1, trailing: 8
+                        ))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+            }
+        } else if !isSwift {
             emptyState(
                 icon: "list.bullet.indent",
                 text: "只有 Swift 文件有符号大纲，这个文件不是 Swift 源码。"
@@ -221,6 +294,7 @@ struct OutlineView: View {
             }
 
             Button {
+                guard !entry.isFileGroup else { return }
                 onJump(entry)
                 dismiss()
             } label: {

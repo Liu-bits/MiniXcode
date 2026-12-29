@@ -111,7 +111,8 @@ struct FileWindowView: View {
                 OutlineView(
                     filePath: node.relativePath,
                     content: node.content,
-                    currentLine: currentLine
+                    currentLine: currentLine,
+                    projectFiles: store.fileSnapshots
                 ) { entry in
                     jump(to: entry, in: node)
                 }
@@ -337,14 +338,26 @@ struct FileWindowView: View {
         return location.line
     }
 
-    /// 大纲/面包屑跳转：就在本窗口定位，不动工作区主窗格。
+    /// 大纲/面包屑跳转：当前文件直接定位；全项目范围下
+    /// 跨文件时新开窗口（或回退到工作区主窗格）。
     private func jump(to entry: OutlineEntry, in node: FileNode) {
-        currentLine = entry.line
-        jumpRequest = store.makeJumpRequest(
-            filePath: node.relativePath,
-            range: entry.nameRange,
-            line: entry.line
-        )
+        let targetPath = entry.symbol?.filePath ?? node.relativePath
+        if targetPath == node.relativePath {
+            currentLine = entry.line
+            jumpRequest = store.makeJumpRequest(
+                filePath: node.relativePath,
+                range: entry.nameRange,
+                line: entry.line
+            )
+            return
+        }
+        if let symbol = entry.symbol {
+            if supportsMultipleScenes {
+                openWindow(value: symbol.filePath)
+            } else {
+                store.jumpToDefinition(symbol)
+            }
+        }
     }
 
     /// 跳转定义：同文件在本窗口跳；跨文件在支持多窗口时

@@ -15,11 +15,13 @@ import Foundation
 enum OutlineEntry: Equatable {
     case symbol(ProjectSymbol)
     case mark(title: String, line: Int, range: NSRange)
+    case file(path: String)
 
     var line: Int {
         switch self {
         case .symbol(let symbol): return symbol.line
         case .mark(_, let line, _): return line
+        case .file: return 1
         }
     }
 
@@ -28,6 +30,7 @@ enum OutlineEntry: Equatable {
         switch self {
         case .symbol(let symbol): return symbol.nameRange
         case .mark(_, _, let range): return range
+        case .file: return NSRange(location: 0, length: 0)
         }
     }
 
@@ -35,11 +38,17 @@ enum OutlineEntry: Equatable {
         switch self {
         case .symbol(let symbol): return symbol.name
         case .mark(let title, _, _): return title
+        case .file(let path): return (path as NSString).lastPathComponent
         }
     }
 
     var isMark: Bool {
         if case .mark = self { return true }
+        return false
+    }
+
+    var isFileGroup: Bool {
+        if case .file = self { return true }
         return false
     }
 
@@ -53,6 +62,8 @@ enum OutlineEntry: Equatable {
         case .symbol(let symbol): return "symbol:\(symbol.id)"
         case .mark(let title, let line, let range):
             return "mark:\(line):\(range.location):\(title)"
+        case .file(let path):
+            return "file:\(path)"
         }
     }
 }
@@ -83,12 +94,16 @@ struct OutlineRow: Equatable, Identifiable {
 enum OutlineFilter: String, Equatable, CaseIterable {
     case all
     case types
+    case functions
+    case properties
     case members
 
     var label: String {
         switch self {
         case .all: return "全部"
         case .types: return "类型"
+        case .functions: return "函数"
+        case .properties: return "属性"
         case .members: return "成员"
         }
     }
@@ -98,11 +113,21 @@ enum OutlineFilter: String, Equatable, CaseIterable {
         case .all:
             return true
         case .types:
-            // MARK 是分组标题，筛类型时保留作路标。
-            return entry.isMark
-                || (entry.symbol?.kind.isTypeLike ?? false)
+            // MARK/文件分组是路标，筛类型时保留。
+            if entry.isMark || entry.isFileGroup { return true }
+            guard let symbol = entry.symbol else { return false }
+            return symbol.kind.isTypeLike
+        case .functions:
+            if entry.isMark || entry.isFileGroup { return true }
+            guard let symbol = entry.symbol else { return false }
+            return symbol.kind == .function || symbol.kind == .initializer
+        case .properties:
+            if entry.isMark || entry.isFileGroup { return true }
+            guard let symbol = entry.symbol else { return false }
+            return symbol.kind == .variable || symbol.kind == .constant
         case .members:
-            guard let symbol = entry.symbol else { return true }
+            if entry.isMark || entry.isFileGroup { return true }
+            guard let symbol = entry.symbol else { return false }
             return !symbol.kind.isTypeLike
         }
     }
@@ -137,6 +162,28 @@ enum FileOutline {
     }
 
     // MARK: 拍平 / 筛选 / 搜索
+
+    /// 全项目符号大纲：按文件分组，每个文件节点下挂该文件的
+    /// 符号树（与单文件大纲一致）。空文件/无符号文件不出现。
+    static func buildProject(files: [ProjectFileSnapshot]) -> [OutlineNode] {
+        files
+            .filter { SymbolIndex.isSwiftPath($0.path) }
+            .sorted { $0.path < $1.path }
+            .compactMap { file in
+                let children = FileOutline.build(
+                    path: file.path, content: file.content
+                )
+                guard !children.isEmpty else { return nil }
+                let totalLines = max(
+                    1, file.content.components(separatedBy: "\n").count
+                )
+                return OutlineNode(
+                    entry: .file(path: file.path),
+                    children: children,
+                    endLine: totalLines
+                )
+            }
+    }
 
     /// 按折叠状态拍平为可见行（折叠节点的子级不出现）。
     static func visibleRows(
@@ -233,7 +280,7 @@ enum FileOutline {
         var chain: [OutlineNode] = []
         var level = nodes
         while let hit = level.first(where: {
-            !$0.entry.isMark && $0.line <= line && line <= $0.endLine
+            !$0.entry.isMark && !$0.entry.isFileGroup && $0.line <= line && line <= $0.endLine
         }) {
             chain.append(hit)
             level = hit.children
