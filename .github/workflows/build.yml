@@ -1,0 +1,87 @@
+name: Build IPA
+
+# MiniXcode（仓库 mini-xcode）：编译 + 测试 + 未签名 IPA；
+# 打 v* tag 时同时发 GitHub Release 附 IPA，安装用侧载工具。
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: mini-xcode-build
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Use latest Xcode
+        run: |
+          LATEST=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          echo "Using $LATEST"
+          sudo xcode-select -s "$LATEST"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Run unit tests
+        run: |
+          SIM_ID=$(xcrun simctl list devices available | grep -E 'iPhone' | head -1 | grep -Eo '[0-9A-Fa-f-]{36}' | head -1)
+          echo "Simulator ID: $SIM_ID"
+          test -n "$SIM_ID"
+          xcodebuild test \
+            -project MiniXcode.xcodeproj \
+            -scheme MiniXcode \
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
+
+      - name: Build unsigned app
+        run: |
+          xcodebuild \
+            -project MiniXcode.xcodeproj \
+            -scheme MiniXcode \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package IPA
+        run: |
+          APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          test -n "$APP_PATH"
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry MiniXcode.ipa Payload
+          ls -lh MiniXcode.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MiniXcode-ipa
+          path: MiniXcode.ipa
+          retention-days: 14
+
+      - name: Publish Release (tag only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" MiniXcode.ipa \
+            --title "MiniXcode $GITHUB_REF_NAME" \
+            --generate-notes \
+            --prerelease || \
+          gh release upload "$GITHUB_REF_NAME" MiniXcode.ipa --clobber
