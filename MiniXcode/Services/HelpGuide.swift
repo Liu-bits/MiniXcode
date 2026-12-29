@@ -690,6 +690,7 @@ public enum MXHelpGuide {
 /// 引导页上的可选直达动作（宿主窗口执行；完成引导后触发）。
 public enum MXOnboardingAction: String, Equatable {
     case openProjects
+    case newFileFromTemplate
     case openSlots
     case openHelp
     case openCommandPalette
