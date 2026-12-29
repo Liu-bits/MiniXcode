@@ -166,7 +166,7 @@ struct WorkspaceView: View {
         .sheet(isPresented: $showDestination) {
             DestinationView(store: store) {
                 showDestination = false
-                DispatchQueue.main.async { showBuild = true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { showBuild = true }
             }
         }
         .sheet(isPresented: $showDiagnostics) {
@@ -185,20 +185,20 @@ struct WorkspaceView: View {
                     // 设置本身是弹层：先关它再开目标页，
                     // 否则两个根 sheet 同时为真会互相吞。
                     showSettings = false
-                    DispatchQueue.main.async {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                         openCommandPalette(mode: mode)
                     }
                 },
                 onOpenHelp: {
                     showSettings = false
-                    DispatchQueue.main.async {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                         helpInitialTopicID = nil
                         showHelp = true
                     }
                 },
                 onReplayOnboarding: {
                     showSettings = false
-                    DispatchQueue.main.async {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                         showOnboarding = true
                     }
                 }
@@ -350,28 +350,28 @@ struct WorkspaceView: View {
                     // 等检查器手动关闭后才突然冒出来。
                     onOpenBuild: {
                         showInspectorSheet = false
-                        DispatchQueue.main.async { showBuild = true }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { showBuild = true }
                     },
                     onOpenDiagnostics: {
                         showInspectorSheet = false
-                        DispatchQueue.main.async { showDiagnostics = true }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { showDiagnostics = true }
                     },
                     onOpenPackageScheme: { tab in
                         packageSchemeTab = tab
                         showInspectorSheet = false
-                        DispatchQueue.main.async {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                             showPackageScheme = true
                         }
                     },
                     onOpenDestination: {
                         showInspectorSheet = false
-                        DispatchQueue.main.async {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                             showDestination = true
                         }
                     },
                     onOpenSlots: {
                         showInspectorSheet = false
-                        DispatchQueue.main.async { showSlots = true }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { showSlots = true }
                     }
                 )
                     .navigationTitle("检查器")
