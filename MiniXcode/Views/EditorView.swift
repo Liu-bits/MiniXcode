@@ -152,6 +152,9 @@ struct EditorView: View {
     // 滚动重绘只命中缓存，不逐帧遮罩全文。
     @State private var collapsedFoldLines: Set<Int> = []
     @State private var assistCache = EditorAssistCache()
+    /// 无折叠时用防抖后的折叠区域：打字过程中不逐键做整文件遮罩扫描，
+    /// 停顿约 150ms 后再刷新行号槽箭头。
+    @State private var deferredFoldRegions: [EditorAssist.FoldRegion] = []
 
     enum PreviewMode {
         case editor, split, preview
@@ -188,6 +191,13 @@ struct EditorView: View {
     }
 
     private var foldRegions: [EditorAssist.FoldRegion] {
+        guard codeAssistEnabled else { return [] }
+        if collapsedFoldLines.isEmpty { return deferredFoldRegions }
+        return freshFoldRegions
+    }
+
+    /// 精确的当前折叠区域：折叠动作/跳转展开时现算，不受防抖影响。
+    private var freshFoldRegions: [EditorAssist.FoldRegion] {
         guard codeAssistEnabled else { return [] }
         return assistCache.regions(content: file.content)
     }
@@ -274,6 +284,13 @@ struct EditorView: View {
                 keyboardShortcuts
             }
         }
+        .task(id: file.content) {
+            // 打字时持续取消；停手 150ms 后才扫一次折叠区域。
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            guard !Task.isCancelled else { return }
+            deferredFoldRegions = codeAssistEnabled
+                ? EditorAssist.foldRegions(in: file.content) : []
+        }
         .alert("跳转到行", isPresented: $showGoToLine) {
             TextField("行号（1–\(lineCount)）", text: $goToLineText)
                 .keyboardType(.numberPad)
@@ -309,6 +326,7 @@ struct EditorView: View {
             extractSelection = nil
             // 折叠头行号是上一个文件的，带过去会误折新文件的块。
             collapsedFoldLines = []
+            deferredFoldRegions = []
             rebuildIndex()
             // 预览模式切到不可预览的文件（如 .txt）时回到编辑，
             // 否则整页停在预览画布上。
@@ -324,10 +342,12 @@ struct EditorView: View {
                 forceCompletion = false
             }
             // 清理失效的折叠头行（外部改动/删掉闭括号后），
-            // 避免旧行号日后恰好对上新块被误折。
-            let pruned = effectiveCollapsedFoldLines
-            if pruned != collapsedFoldLines {
-                collapsedFoldLines = pruned
+            // 避免旧行号日后恰好对上新块被误折。无折叠时不扫描全文。
+            if !collapsedFoldLines.isEmpty {
+                let pruned = effectiveCollapsedFoldLines
+                if pruned != collapsedFoldLines {
+                    collapsedFoldLines = pruned
+                }
             }
         }
         .onChange(of: projectFiles) { _ in
@@ -1626,9 +1646,13 @@ struct EditorView: View {
             collapsedFoldLines.remove(headLine)
             return
         }
+        let regions = freshFoldRegions
+        guard regions.contains(where: { $0.startLine == headLine }) else {
+            return
+        }
         collapsedFoldLines.insert(headLine)
         if let currentLine,
-           foldRegions.contains(where: {
+           regions.contains(where: {
                $0.startLine == headLine && $0.hides(line: currentLine)
            }) {
             self.currentLine = headLine
@@ -1646,7 +1670,7 @@ struct EditorView: View {
     private func foldCurrentBlock() {
         guard let line = currentLine,
               let target = EditorAssist.foldTarget(
-                  atLine: line, regions: foldRegions,
+                  atLine: line, regions: freshFoldRegions,
                   collapsed: effectiveCollapsedFoldLines, folding: true
               ) else { return }
         toggleFold(atHeadLine: target.startLine)
@@ -1655,18 +1679,19 @@ struct EditorView: View {
     private func unfoldCurrentBlock() {
         guard let line = currentLine,
               let target = EditorAssist.foldTarget(
-                  atLine: line, regions: foldRegions,
+                  atLine: line, regions: freshFoldRegions,
                   collapsed: effectiveCollapsedFoldLines, folding: false
               ) else { return }
         collapsedFoldLines.remove(target.startLine)
     }
 
     private func foldAllBlocks() {
-        collapsedFoldLines = Set(foldRegions.map(\.startLine))
+        let regions = freshFoldRegions
+        collapsedFoldLines = Set(regions.map(\.startLine))
         if let currentLine, !projection.isSourceLineVisible(currentLine) {
             // 全折后光标行被藏：挪到藏它的头行。
             let heads = EditorAssist.collapsedHeadsHiding(
-                line: currentLine, regions: foldRegions,
+                line: currentLine, regions: regions,
                 collapsed: collapsedFoldLines
             )
             if let head = heads.min() {
@@ -1690,7 +1715,7 @@ struct EditorView: View {
     /// 跳转/查找目标落在折叠区时先展开藏它的块，保证目标可见。
     private func revealLine(_ line: Int) {
         let heads = EditorAssist.collapsedHeadsHiding(
-            line: line, regions: foldRegions,
+            line: line, regions: freshFoldRegions,
             collapsed: effectiveCollapsedFoldLines
         )
         if !heads.isEmpty {
