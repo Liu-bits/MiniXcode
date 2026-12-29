@@ -2545,7 +2545,7 @@ final class WorkspaceStore: ObservableObject {
 
     func signOut() {
         signingManager.signOut()
-        log(.info, "已退出 Apple ID 登录状态。")
+        log(.info, "已清除本机签名会话。")
     }
 
     // MARK: 签名材料导入/移除（证书 .cer/.p12、描述文件 .mobileprovision）
@@ -2649,10 +2649,10 @@ final class WorkspaceStore: ObservableObject {
             return
         }
         let teamID = profile.teamID ?? certificate.teamID
-        let name = profile.displayName.isEmpty
-            ? (certificate.displayName.isEmpty ? "本机签名材料" : certificate.displayName)
-            : profile.displayName
-        let email = profile.bundleIdentifier.map { "\(name)（\($0)）" } ?? name
+        let subject = certificate.displayName.isEmpty
+            ? (profile.displayName.isEmpty ? "本机签名材料" : profile.displayName)
+            : certificate.displayName
+        let email = teamID.map { "\(subject)（Team \($0)）" } ?? subject
         let isPaid: Bool
         if let issued = profile.issuedAt, let expires = profile.expiresAt {
             let days = expires.timeIntervalSince(issued) / 86400

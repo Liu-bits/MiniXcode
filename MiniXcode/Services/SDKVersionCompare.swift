@@ -675,7 +675,7 @@ public struct MXSDKCompareReport: Equatable, Sendable {
 
         var lines: [String] = []
         lines.append(t(
-            "# SDK 槽位版本对比：\(oldLabel) → \(newLabel)",
+            "# SDK 版本对比：\(oldLabel) → \(newLabel)",
             "# SDK slot comparison: \(oldLabel) → \(newLabel)"
         ))
         lines.append("")

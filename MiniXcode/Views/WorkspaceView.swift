@@ -2204,7 +2204,7 @@ struct InspectorView: View {
 
     private var signingPane: some View {
         Form {
-            Section("Apple ID") {
+            Section("签名状态") {
                 Text(store.signingManager.loginState.displayText)
                     .font(.subheadline)
                 Text(store.signingManager.serviceNotice)

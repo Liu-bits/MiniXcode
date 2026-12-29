@@ -397,7 +397,7 @@ public enum VisionOSTemplateFactory {
         ```
 
         5. 在资源目录里补 visionOS 分层 App 图标
-           （MiniXcode 只有 iPhone/iPad 槽位，iOS 图标
+           （MiniXcode 只有 iPhone/iPad 图标位，iOS 图标
            不能替代）；检查 Info.plist 里方向等 iOS
            专属键在 visionOS 下的取舍。
         6. 目的地选 Apple Vision Pro 模拟器（或已配对

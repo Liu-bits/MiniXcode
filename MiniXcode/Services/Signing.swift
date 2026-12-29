@@ -36,14 +36,14 @@ public enum AppleIDLoginState: Equatable {
 
     public var displayText: String {
         switch self {
-        case .signedOut: return "未登录 Apple ID"
+        case .signedOut: return "尚未导入完整签名材料"
         case .awaitingRealService(let email):
-            return "\(email)：当前版本不支持在线登录，请导入证书和描述文件"
+            return "\(email)：请导入证书和描述文件完成签名配置"
         case .signedIn(let email, _, let isPaid):
             return isPaid
                 ? "\(email) · 签名材料已就绪（付费开发者有效期）"
                 : "\(email) · 签名材料已就绪（免费 Apple ID 有效期）"
-        case .sessionExpired(let email): return "\(email) 登录已过期"
+        case .sessionExpired(let email): return "\(email) 签名已过期，请更新证书和描述文件"
         case .failed(let message): return "登录失败：\(message)"
         }
     }
