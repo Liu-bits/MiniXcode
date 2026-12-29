@@ -178,6 +178,11 @@ struct SlotsView: View {
                     .disabled(store.archiveState.isBusy)
                 }
                 .controlSize(.small)
+                if case .failed(let message) = store.archiveState {
+                    Label(message, systemImage: "xmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
             } else if !store.archiveState.isBusy {
                 if case .failed(let message) = store.archiveState {
                     Label(message, systemImage: "xmark.circle.fill")

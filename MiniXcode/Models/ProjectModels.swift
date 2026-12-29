@@ -3188,7 +3188,6 @@ final class WorkspaceStore: ObservableObject {
         guard ext == "aea" || ext == "xip" else {
             let message = "请选择 Xcode 的 .aea 或 .xip 安装包，当前文件是 .\(ext.isEmpty ? "（无扩展名）" : ext)。"
             archiveState = .failed(message: message)
-            lastError = message
             return
         }
         lastError = nil
@@ -3211,7 +3210,7 @@ final class WorkspaceStore: ObservableObject {
             } else {
                 let message = "打不开「\(url.lastPathComponent)」：文件选择器没有给读取权限。"
                 archiveState = .failed(message: message)
-                lastError = message
+                log(.error, message)
                 releaseArchiveAccess()
                 return
             }
@@ -3245,7 +3244,6 @@ final class WorkspaceStore: ObservableObject {
         case .failure(let failure):
             let message = failure.message
             archiveState = .failed(message: message)
-            lastError = "安装包解析失败：\(message)"
             log(.error, "安装包解析失败：\(message)")
             releaseArchiveAccess()
             archiveURL = nil
