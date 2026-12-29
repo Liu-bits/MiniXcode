@@ -181,7 +181,7 @@ public enum PerformanceSampler {
     }
 
     public static func freeDiskBytes() -> Int64? {
-        let home = FileManager.default.homeDirectoryForCurrentUser
+        let home = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first ?? URL(fileURLWithPath: NSHomeDirectory())
         let values = try? home.resourceValues(
             forKeys: [.volumeAvailableCapacityForImportantUsageKey]
         )
