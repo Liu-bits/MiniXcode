@@ -2799,7 +2799,7 @@ struct ProjectsView: View {
                 case .failure(let error):
                     // 用户取消不算错误，不弹提示。
                     if (error as? CocoaError)?.code != .userCancelled {
-                        store.lastError = error.localizedDescription
+                        createError = error.localizedDescription
                     }
                 }
             }
@@ -2811,7 +2811,7 @@ struct ProjectsView: View {
             ) { result in
                 if case .failure(let error) = result,
                    (error as? CocoaError)?.code != .userCancelled {
-                    store.lastError = error.localizedDescription
+                    createError = error.localizedDescription
                 }
             }
             .onChange(of: store.githubImportState) { state in
@@ -2850,7 +2850,7 @@ struct ProjectsView: View {
             } message: {
                 Text("只清打开记录，不删项目和文件本身。")
             }
-            .alert("无法创建项目", isPresented: Binding(
+            .alert("操作失败", isPresented: Binding(
                 get: { createError != nil },
                 set: { if !$0 { createError = nil } }
             )) {
