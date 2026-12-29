@@ -673,6 +673,28 @@ final class WorkspaceStore: ObservableObject {
         let root = FileNode(
             name: project.name, relativePath: "", isFolder: true
         )
+        // 空文件夹/分组（ProjectStore.folders）先建节点，
+        // 再由文件路径补全中间目录；无文件的文件夹也能显示。
+        for folder in project.folders.sorted() {
+            let components = folder.split(separator: "/").map(String.init)
+            guard !components.isEmpty else { continue }
+            var parent = root
+            var prefix = ""
+            for folderName in components {
+                prefix = prefix.isEmpty ? folderName : "\(prefix)/\(folderName)"
+                if let existing = parent.children.first(where: {
+                    $0.isFolder && $0.relativePath == prefix
+                }) {
+                    parent = existing
+                } else {
+                    let node = FileNode(
+                        name: folderName, relativePath: prefix, isFolder: true
+                    )
+                    parent.children.append(node)
+                    parent = node
+                }
+            }
+        }
         for file in project.files.sorted(by: { $0.relativePath < $1.relativePath }) {
             let components = file.relativePath.split(separator: "/").map(String.init)
             guard let fileName = components.last else { continue }
@@ -982,6 +1004,118 @@ final class WorkspaceStore: ObservableObject {
         } catch {
             report(error)
         }
+    }
+
+    /// 新建文件夹/分组（在 selectedFile 所在或指定父目录下）。
+    @discardableResult
+    func addFolder(path: String) -> Bool {
+        guard let loadedProjectID else {
+            lastError = "还没有项目，先新建一个项目再添加文件夹。"
+            return false
+        }
+        do {
+            try projectStore.addFolder(
+                projectID: loadedProjectID, relativePath: path
+            )
+            reloadTree()
+            log(.success, "已新建文件夹 \(path)。")
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
+    /// 兼容命名。
+    @discardableResult
+    func createFolder(path: String) -> Bool { addFolder(path: path) }
+
+    /// 删除文件或文件夹节点（文件夹含其内容）。
+    func deleteNode(_ node: FileNode) {
+        if node.isFolder {
+            guard let loadedProjectID else { return }
+            do {
+                try projectStore.removeFolder(
+                    projectID: loadedProjectID, relativePath: node.relativePath
+                )
+                reloadTree()
+                log(.info, "已删除 \(node.relativePath)。")
+            } catch {
+                report(error)
+            }
+        } else {
+            deleteFile(node)
+        }
+    }
+
+    /// 兼容命名。
+    func deleteFolder(_ node: FileNode) { deleteNode(node) }
+
+    /// 重命名文件或文件夹节点（仅改名，保留父目录）。
+    @discardableResult
+    func renameNode(_ node: FileNode, to newName: String) -> Bool {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            lastError = "名称不能为空。"
+            return false
+        }
+        guard let loadedProjectID else {
+            lastError = "还没有项目，先新建一个项目。"
+            return false
+        }
+        let parentPath = (node.relativePath as NSString).deletingLastPathComponent
+        let newPath: String
+        if parentPath == "." || parentPath.isEmpty
+            || parentPath == node.relativePath {
+            newPath = trimmed
+        } else {
+            newPath = "\(parentPath)/\(trimmed)"
+        }
+        do {
+            if node.isFolder {
+                try projectStore.renameFolder(
+                    projectID: loadedProjectID,
+                    from: node.relativePath, to: newPath
+                )
+            } else if let fileID = node.projectFileID {
+                try projectStore.renameFile(
+                    projectID: loadedProjectID, fileID: fileID,
+                    toRelativePath: newPath
+                )
+                recentItems.renameFile(
+                    projectID: loadedProjectID,
+                    from: node.relativePath, to: newPath
+                )
+            } else {
+                return false
+            }
+            reloadTree()
+            if let renamed = node(atPath: newPath) {
+                select(renamed)
+            }
+            log(.success, "已重命名为 \(trimmed)。")
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
+    /// 兼容命名。
+    @discardableResult
+    func renameFile(_ node: FileNode, to newName: String) -> Bool {
+        renameNode(node, to: newName)
+    }
+
+    @discardableResult
+    func renameFolder(_ node: FileNode, to newName: String) -> Bool {
+        renameNode(node, to: newName)
+    }
+
+    @discardableResult
+    func renameFile(atPath path: String, to newName: String) -> Bool {
+        guard let node = node(atPath: path) else { return false }
+        return renameNode(node, to: newName)
     }
 
     // MARK: 最近项目 / 快速打开文件

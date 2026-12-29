@@ -220,6 +220,9 @@ public struct MiniXcodeProject: Identifiable, Codable, Equatable, Sendable {
     public var createdAt: Date
     public var modifiedAt: Date
     public var files: [ProjectFile]
+    /// 空文件夹/分组（仅保存没有文件的文件夹；有文件的文件夹
+    /// 由文件路径的目录组件隐式生成）。相对项目根路径，如 "Views"。
+    public var folders: [String]
     /// SPM 包依赖（包依赖页管理，见 PackageDependencies.swift）。
     public var packageDependencies: [SPMPackageDependency]
     /// Scheme 列表（Scheme 配置页管理，见 Schemes.swift）。
@@ -236,6 +239,7 @@ public struct MiniXcodeProject: Identifiable, Codable, Equatable, Sendable {
         createdAt: Date = Date(),
         modifiedAt: Date = Date(),
         files: [ProjectFile],
+        folders: [String] = [],
         packageDependencies: [SPMPackageDependency] = [],
         schemes: [MiniXcodeScheme]? = nil,
         selectedSchemeID: UUID? = nil
@@ -248,6 +252,7 @@ public struct MiniXcodeProject: Identifiable, Codable, Equatable, Sendable {
         self.createdAt = createdAt
         self.modifiedAt = modifiedAt
         self.files = files
+        self.folders = folders
         self.packageDependencies = packageDependencies
         // 未显式给 Scheme 时自动配一个与项目同名的默认 Scheme，
         // 与 Xcode 新建工程即有同名 Scheme 的行为一致。
@@ -272,7 +277,7 @@ public struct MiniXcodeProject: Identifiable, Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, name, bundleIdentifier, template, minimumOSVersion
         case createdAt, modifiedAt, files
-        case packageDependencies, schemes, selectedSchemeID
+        case folders, packageDependencies, schemes, selectedSchemeID
     }
 
     public init(from decoder: Decoder) throws {
@@ -291,6 +296,9 @@ public struct MiniXcodeProject: Identifiable, Codable, Equatable, Sendable {
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         modifiedAt = try container.decode(Date.self, forKey: .modifiedAt)
         files = try container.decode([ProjectFile].self, forKey: .files)
+        folders = try container.decodeIfPresent(
+            [String].self, forKey: .folders
+        ) ?? []
         packageDependencies = try container.decodeIfPresent(
             [SPMPackageDependency].self, forKey: .packageDependencies
         ) ?? []
@@ -312,6 +320,7 @@ public struct MiniXcodeProject: Identifiable, Codable, Equatable, Sendable {
         try container.encode(createdAt, forKey: .createdAt)
         try container.encode(modifiedAt, forKey: .modifiedAt)
         try container.encode(files, forKey: .files)
+        try container.encode(folders, forKey: .folders)
         try container.encode(packageDependencies, forKey: .packageDependencies)
         try container.encode(schemes, forKey: .schemes)
         try container.encodeIfPresent(selectedSchemeID, forKey: .selectedSchemeID)
@@ -1399,6 +1408,100 @@ public final class ProjectStore: ObservableObject {
             }
             project.files[index].relativePath = path
             project.files[index].modifiedAt = now
+        }
+    }
+
+    /// 新建空文件夹/分组（没有文件的文件夹）。重名或与已有文件路径冲突时报错。
+    public func addFolder(
+        projectID: UUID,
+        relativePath: String,
+        now: Date = Date()
+    ) throws {
+        let path = Self.normalizedPath(relativePath)
+        guard !path.isEmpty else {
+            throw ProjectStoreError.emptyName
+        }
+        try mutateProject(id: projectID, now: now) { project in
+            if project.folders.contains(path) {
+                throw ProjectStoreError.duplicatePath(path)
+            }
+            if project.files.contains(where: {
+                $0.relativePath == path
+            }) {
+                throw ProjectStoreError.duplicatePath(path)
+            }
+            project.folders.append(path)
+        }
+    }
+
+    /// 删除文件夹及其下所有文件与子文件夹。
+    public func removeFolder(
+        projectID: UUID,
+        relativePath: String,
+        now: Date = Date()
+    ) throws {
+        let path = Self.normalizedPath(relativePath)
+        guard !path.isEmpty else { return }
+        try mutateProject(id: projectID, now: now) { project in
+            project.folders.removeAll {
+                $0 == path || $0.hasPrefix(path + "/")
+            }
+            project.files.removeAll {
+                $0.relativePath == path
+                    || $0.relativePath.hasPrefix(path + "/")
+            }
+        }
+    }
+
+    /// 重命名/移动文件夹，其下文件与子文件夹路径一并更新。
+    public func renameFolder(
+        projectID: UUID,
+        from oldPath: String,
+        to newPath: String,
+        now: Date = Date()
+    ) throws {
+        let old = Self.normalizedPath(oldPath)
+        let new = Self.normalizedPath(newPath)
+        guard !old.isEmpty, !new.isEmpty else {
+            throw ProjectStoreError.emptyName
+        }
+        try mutateProject(id: projectID, now: now) { project in
+            if project.folders.contains(new)
+                || project.files.contains(where: {
+                    $0.relativePath == new
+                }) {
+                throw ProjectStoreError.duplicatePath(new)
+            }
+            // 至少要有这个文件夹或其下文件才算存在。
+            let hasFolder = project.folders.contains { $0 == old || $0.hasPrefix(old + "/") }
+            let hasFiles = project.files.contains { $0.relativePath == old || $0.relativePath.hasPrefix(old + "/") }
+            guard hasFolder || hasFiles else {
+                throw ProjectStoreError.fileNotFound
+            }
+            var updatedFolders: [String] = []
+            for folder in project.folders {
+                if folder == old {
+                    updatedFolders.append(new)
+                } else if folder.hasPrefix(old + "/") {
+                    updatedFolders.append(
+                        new + String(folder.dropFirst(old.count))
+                    )
+                } else {
+                    updatedFolders.append(folder)
+                }
+            }
+            // 去重（重命名可能与已有空文件夹撞名）。
+            var seen: Set<String> = []
+            project.folders = updatedFolders.filter { seen.insert($0).inserted }
+            for index in project.files.indices {
+                let path = project.files[index].relativePath
+                if path == old {
+                    project.files[index].relativePath = new
+                } else if path.hasPrefix(old + "/") {
+                    project.files[index].relativePath =
+                        new + String(path.dropFirst(old.count))
+                }
+            }
         }
     }
 
