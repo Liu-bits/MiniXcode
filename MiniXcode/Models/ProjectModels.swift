@@ -645,7 +645,7 @@ final class WorkspaceStore: ObservableObject {
         if let recentPath = recentItems.mostRecentFilePath(
             forProjectID: id
         ) {
-            restored = node(atPath: recentPath)
+            restored = self.node(atPath: recentPath)
             if restored == nil {
                 recentItems.removeFile(
                     projectID: id, relativePath: recentPath
@@ -673,6 +673,28 @@ final class WorkspaceStore: ObservableObject {
         let root = FileNode(
             name: project.name, relativePath: "", isFolder: true
         )
+        // 空文件夹/分组（ProjectStore.folders）先建节点，
+        // 再由文件路径补全中间目录；无文件的文件夹也能显示。
+        for folder in project.folders.sorted() {
+            let components = folder.split(separator: "/").map(String.init)
+            guard !components.isEmpty else { continue }
+            var parent = root
+            var prefix = ""
+            for folderName in components {
+                prefix = prefix.isEmpty ? folderName : "\(prefix)/\(folderName)"
+                if let existing = parent.children.first(where: {
+                    $0.isFolder && $0.relativePath == prefix
+                }) {
+                    parent = existing
+                } else {
+                    let node = FileNode(
+                        name: folderName, relativePath: prefix, isFolder: true
+                    )
+                    parent.children.append(node)
+                    parent = node
+                }
+            }
+        }
         for file in project.files.sorted(by: { $0.relativePath < $1.relativePath }) {
             let components = file.relativePath.split(separator: "/").map(String.init)
             guard let fileName = components.last else { continue }
@@ -984,6 +1006,118 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
+    /// 新建文件夹/分组（在 selectedFile 所在或指定父目录下）。
+    @discardableResult
+    func addFolder(path: String) -> Bool {
+        guard let loadedProjectID else {
+            lastError = "还没有项目，先新建一个项目再添加文件夹。"
+            return false
+        }
+        do {
+            try projectStore.addFolder(
+                projectID: loadedProjectID, relativePath: path
+            )
+            reloadTree()
+            log(.success, "已新建文件夹 \(path)。")
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
+    /// 兼容命名。
+    @discardableResult
+    func createFolder(path: String) -> Bool { addFolder(path: path) }
+
+    /// 删除文件或文件夹节点（文件夹含其内容）。
+    func deleteNode(_ node: FileNode) {
+        if node.isFolder {
+            guard let loadedProjectID else { return }
+            do {
+                try projectStore.removeFolder(
+                    projectID: loadedProjectID, relativePath: node.relativePath
+                )
+                reloadTree()
+                log(.info, "已删除 \(node.relativePath)。")
+            } catch {
+                report(error)
+            }
+        } else {
+            deleteFile(node)
+        }
+    }
+
+    /// 兼容命名。
+    func deleteFolder(_ node: FileNode) { deleteNode(node) }
+
+    /// 重命名文件或文件夹节点（仅改名，保留父目录）。
+    @discardableResult
+    func renameNode(_ node: FileNode, to newName: String) -> Bool {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            lastError = "名称不能为空。"
+            return false
+        }
+        guard let loadedProjectID else {
+            lastError = "还没有项目，先新建一个项目。"
+            return false
+        }
+        let parentPath = (node.relativePath as NSString).deletingLastPathComponent
+        let newPath: String
+        if parentPath == "." || parentPath.isEmpty
+            || parentPath == node.relativePath {
+            newPath = trimmed
+        } else {
+            newPath = "\(parentPath)/\(trimmed)"
+        }
+        do {
+            if node.isFolder {
+                try projectStore.renameFolder(
+                    projectID: loadedProjectID,
+                    from: node.relativePath, to: newPath
+                )
+            } else if let fileID = node.projectFileID {
+                try projectStore.renameFile(
+                    projectID: loadedProjectID, fileID: fileID,
+                    toRelativePath: newPath
+                )
+                recentItems.renameFile(
+                    projectID: loadedProjectID,
+                    from: node.relativePath, to: newPath
+                )
+            } else {
+                return false
+            }
+            reloadTree()
+            if let renamed = self.node(atPath: newPath) {
+                select(renamed)
+            }
+            log(.success, "已重命名为 \(trimmed)。")
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
+    /// 兼容命名。
+    @discardableResult
+    func renameFile(_ node: FileNode, to newName: String) -> Bool {
+        renameNode(node, to: newName)
+    }
+
+    @discardableResult
+    func renameFolder(_ node: FileNode, to newName: String) -> Bool {
+        renameNode(node, to: newName)
+    }
+
+    @discardableResult
+    func renameFile(atPath path: String, to newName: String) -> Bool {
+        guard let node = self.node(atPath: path) else { return false }
+        return renameNode(node, to: newName)
+    }
+
     // MARK: 最近项目 / 快速打开文件
 
     /// 最近项目（已解析成真项目，对不上的条目不展示；
@@ -1066,7 +1200,7 @@ final class WorkspaceStore: ObservableObject {
         if entry.projectID != loadedProjectID {
             selectProject(id: entry.projectID)
         }
-        guard let node = node(atPath: entry.relativePath) else {
+        guard let node = self.node(atPath: entry.relativePath) else {
             recentItems.removeFile(
                 projectID: entry.projectID,
                 relativePath: entry.relativePath
@@ -1155,7 +1289,7 @@ final class WorkspaceStore: ObservableObject {
         let candidate = result.candidate
         if candidate.isCurrentProject,
            candidate.projectID == loadedProjectID {
-            guard let node = node(atPath: candidate.relativePath)
+            guard let node = self.node(atPath: candidate.relativePath)
             else {
                 lastError = "文件 \(candidate.relativePath) "
                     + "已不在项目中。"
@@ -1242,7 +1376,7 @@ final class WorkspaceStore: ObservableObject {
                 relativePath: path,
                 content: content
             )
-            if existed, let node = node(atPath: path) {
+            if existed, let node = self.node(atPath: path) {
                 node.content = content
                 node.savedContent = content
                 objectWillChange.send()
@@ -1267,7 +1401,7 @@ final class WorkspaceStore: ObservableObject {
                 projectID: loadedProjectID, relativePaths: paths
             )
             reloadTree()
-            if let selectingPath, let node = node(atPath: selectingPath) {
+            if let selectingPath, let node = self.node(atPath: selectingPath) {
                 select(node)
             }
         } catch {
@@ -1294,7 +1428,7 @@ final class WorkspaceStore: ObservableObject {
                 from: set.contentsPath, to: newPath
             )
             reloadTree()
-            if let node = node(atPath: set.catalogPath) {
+            if let node = self.node(atPath: set.catalogPath) {
                 select(node)
             }
             log(.success, "已重命名为 \(newName)。")
@@ -1309,7 +1443,7 @@ final class WorkspaceStore: ObservableObject {
             return
         }
         guard !hasAssetCatalog else {
-            if let node = node(atPath: AssetCatalogService.defaultCatalogPath) {
+            if let node = self.node(atPath: AssetCatalogService.defaultCatalogPath) {
                 select(node)
             }
             return
@@ -1318,7 +1452,7 @@ final class WorkspaceStore: ObservableObject {
             guard writeProjectFile(path: file.path, content: file.content)
             else { return }
         }
-        if let node = node(atPath: AssetCatalogService.defaultCatalogPath) {
+        if let node = self.node(atPath: AssetCatalogService.defaultCatalogPath) {
             select(node)
         }
         log(.success, "已新建 Assets.xcassets（AppIcon + AccentColor）。")
@@ -1330,7 +1464,7 @@ final class WorkspaceStore: ObservableObject {
             return
         }
         if hasInfoPlist {
-            if let node = node(atPath: "Info.plist") { select(node) }
+            if let node = self.node(atPath: "Info.plist") { select(node) }
             return
         }
         let document = InfoPlistDocument.template(
@@ -1351,7 +1485,7 @@ final class WorkspaceStore: ObservableObject {
         if hasLocalizationCatalog {
             if let path = currentProject?.files.first(where: {
                 $0.relativePath.hasSuffix(".xcstrings")
-            })?.relativePath, let node = node(atPath: path) {
+            })?.relativePath, let node = self.node(atPath: path) {
                 select(node)
             }
             return
@@ -1398,7 +1532,7 @@ final class WorkspaceStore: ObservableObject {
             return
         }
         if let path = entitlementsPath {
-            if let node = node(atPath: path) { select(node) }
+            if let node = self.node(atPath: path) { select(node) }
             return
         }
         let path = EntitlementsDocument.defaultFileName(
@@ -1448,7 +1582,7 @@ final class WorkspaceStore: ObservableObject {
         // 不再重复添加一套；Live Activity 顺手补宿主开关。
         if let existingPath = ExtensionTemplateFactory
             .existingEntryPath(kind: kind, in: project.files) {
-            if let node = node(atPath: existingPath) {
+            if let node = self.node(atPath: existingPath) {
                 select(node)
             }
             log(.info, "\(kind.displayName) 已存在"
@@ -1462,7 +1596,7 @@ final class WorkspaceStore: ObservableObject {
             plan: plan, existingPaths: existingPaths
         )
         if addition.alreadyExists {
-            if let node = node(atPath: plan.mainSourcePath) {
+            if let node = self.node(atPath: plan.mainSourcePath) {
                 select(node)
             }
             log(.info, "\(kind.displayName) 已存在"
@@ -1525,7 +1659,7 @@ final class WorkspaceStore: ObservableObject {
         saveAllDirty()
         if let existingPath = MacCatalystTemplateFactory
             .existingSupportPath(in: project.files) {
-            if let node = node(atPath: existingPath) {
+            if let node = self.node(atPath: existingPath) {
                 select(node)
             }
             log(.info, "Mac Catalyst 适配已存在"
@@ -1598,7 +1732,7 @@ final class WorkspaceStore: ObservableObject {
         saveAllDirty()
         if let existingPath = VisionOSTemplateFactory
             .existingSupportPath(in: project.files) {
-            if let node = node(atPath: existingPath) {
+            if let node = self.node(atPath: existingPath) {
                 select(node)
             }
             log(.info, "visionOS 适配已存在"
@@ -1694,7 +1828,7 @@ final class WorkspaceStore: ObservableObject {
         saveAllDirty()
         if let existingPath = DataStoreTemplateFactory
             .existingPath(kind: kind, in: project.files) {
-            if let node = node(atPath: existingPath) {
+            if let node = self.node(atPath: existingPath) {
                 select(node)
             }
             log(.info, "\(kind.displayName) 已存在"
@@ -1781,7 +1915,7 @@ final class WorkspaceStore: ObservableObject {
             if writeProjectFile(path: "Info.plist", content: content) {
                 if let selectedPath,
                    selectedFile?.relativePath != selectedPath,
-                   let node = node(atPath: selectedPath) {
+                   let node = self.node(atPath: selectedPath) {
                     select(node)
                 }
                 if let note = merged.note { log(.success, note) }

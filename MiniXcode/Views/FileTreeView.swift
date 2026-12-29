@@ -28,6 +28,14 @@ struct FileTreeView: View {
     @State private var query = ""
     @State private var showNewFile = false
     @State private var newFilePath = "NewFile.swift"
+    @State private var showNewFolder = false
+    @State private var newFolderName = "NewFolder"
+    @State private var newFolderPath = "NewFolder"
+    @State private var nodeToRename: FileNode?
+    @State private var renameText = ""
+    @State private var showRename = false
+    @State private var nodeToDelete: FileNode?
+    @State private var showDeleteConfirm = false
     /// 文件模板库弹层（+ 菜单新建 / 文件长按存为模板）。
     @State private var showFileTemplates = false
     /// 「存为文件模板」预填草稿（普通打开模板库为 nil）。
@@ -39,6 +47,9 @@ struct FileTreeView: View {
             Divider()
             if store.rootNodes.isEmpty {
                 emptyState
+            } else if store.allFiles.isEmpty
+                && (store.rootNodes.first?.children.isEmpty ?? true) {
+                emptyProjectState
             } else if query.isEmpty {
                 treeList
             } else {
@@ -58,6 +69,42 @@ struct FileTreeView: View {
             Button("取消", role: .cancel) { }
         } message: {
             Text("路径含文件夹时会自动建文件夹，如 Views/HomeView.swift。")
+        }
+        .alert("新建文件夹", isPresented: $showNewFolder) {
+            TextField("文件夹名", text: $newFolderName)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            Button("创建") {
+                // 用 newFolderPath 作为完整路径；若用户改了文件夹名，
+                // 从 newFolderPath 的父目录 + 新名称重新拼。
+                let parent = (newFolderPath as NSString).deletingLastPathComponent
+                let path = (parent == "." || parent.isEmpty)
+                    ? newFolderName : "\(parent)/\(newFolderName)"
+                _ = store.addFolder(path: path)
+            }
+            Button("取消", role: .cancel) { }
+        } message: {
+            Text("在当前选中的文件夹下创建空文件夹。")
+        }
+        .alert("重命名", isPresented: $showRename) {
+            TextField("名称", text: $renameText)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            Button("确定") {
+                if let node = nodeToRename {
+                    _ = store.renameNode(node, to: renameText)
+                }
+            }
+            Button("取消", role: .cancel) { }
+        }
+        .alert("删除确认", isPresented: $showDeleteConfirm) {
+            Button("删除", role: .destructive) {
+                if let node = nodeToDelete { store.deleteNode(node) }
+            }
+            Button("取消", role: .cancel) { }
+        } message: {
+            Text("将删除「\(nodeToDelete?.name ?? "")」"
+                + "\(nodeToDelete?.isFolder == true ? "及其内容" : "")，此操作不可撤销。")
         }
         .sheet(isPresented: $showFileTemplates, onDismiss: {
             templateDraft = nil
@@ -91,6 +138,19 @@ struct FileTreeView: View {
         ) {
             Button("新建 / 打开项目") {
                 onOpenProjects?()
+            }
+            .buttonStyle(.borderedProminent)
+        }
+    }
+
+    private var emptyProjectState: some View {
+        MXEmptyState(
+            title: "项目里还没有文件",
+            message: "用 + 菜单新建文件或文件夹，或从模板新建。"
+        ) {
+            Button("新建文件") {
+                newFilePath = "NewFile.swift"
+                showNewFile = true
             }
             .buttonStyle(.borderedProminent)
         }
@@ -141,11 +201,30 @@ struct FileTreeView: View {
                     }
                     .disabled(store.currentProject == nil)
                     Button {
+                        newFilePath = "NewFile.swift"
                         showNewFile = true
                     } label: {
                         Label(
                             "新建空白文件",
                             systemImage: "doc.badge.plus"
+                        )
+                    }
+                    .disabled(store.currentProject == nil)
+                    Button {
+                        if let folder = targetFolderNode(),
+                           !folder.relativePath.isEmpty {
+                            newFolderPath =
+                                "\(folder.relativePath)/NewFolder"
+                            newFolderName = "NewFolder"
+                        } else {
+                            newFolderPath = "NewFolder"
+                            newFolderName = "NewFolder"
+                        }
+                        showNewFolder = true
+                    } label: {
+                        Label(
+                            "新建文件夹",
+                            systemImage: "folder.badge.plus"
                         )
                     }
                     .disabled(store.currentProject == nil)
@@ -393,6 +472,40 @@ struct FileTreeView: View {
     // MARK: - 行
 
     /// 点选打开：有路由回调走活动窗格，否则主窗格（旧行为）。
+    private func targetFolderNode() -> FileNode? {
+        if let node = store.selectedFile, node.isFolder {
+            return node
+        }
+        if let node = store.selectedFile {
+            let parentPath = (node.relativePath as NSString)
+                .deletingLastPathComponent
+            if parentPath == "." || parentPath.isEmpty {
+                return store.rootNodes.first
+            }
+            return store.node(atPath: parentPath)
+        }
+        return store.rootNodes.first
+    }
+
+    private func beginNewFile(in folder: FileNode?) {
+        if let folder, !folder.relativePath.isEmpty {
+            newFilePath = "\(folder.relativePath)/NewFile.swift"
+        } else {
+            newFilePath = "NewFile.swift"
+        }
+        showNewFile = true
+    }
+
+    private func beginNewFolder(in folder: FileNode?) {
+        if let folder, !folder.relativePath.isEmpty {
+            newFolderPath = "\(folder.relativePath)/NewFolder"
+        } else {
+            newFolderPath = "NewFolder"
+        }
+        newFolderName = "NewFolder"
+        showNewFolder = true
+    }
+
     private func open(_ node: FileNode) {
         if let onOpenFile {
             onOpenFile(node)
@@ -421,6 +534,11 @@ struct FileTreeView: View {
                     .font(.subheadline)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                if node.isFolder && node.children.isEmpty {
+                    Text("空")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
                 if node.isDirty {
                     Circle()
                         .fill(Color.secondary)
@@ -477,7 +595,19 @@ struct FileTreeView: View {
                     }
                 }
             }
-            if !node.isFolder {
+            if node.isFolder {
+                Button {
+                    beginNewFile(in: node)
+                } label: {
+                    Label("新建文件", systemImage: "doc.badge.plus")
+                }
+                Button {
+                    beginNewFolder(in: node)
+                } label: {
+                    Label("新建文件夹", systemImage: "folder.badge.plus")
+                }
+                Divider()
+            } else {
                 Button {
                     templateDraft = MXFileTemplateFactory.draft(
                         fromFileName: node.name,
@@ -497,11 +627,23 @@ struct FileTreeView: View {
                         Label("清除全部断点", systemImage: "bookmark")
                     }
                 }
-                Button(role: .destructive) {
-                    store.deleteFile(node)
-                } label: {
-                    Label("删除文件", systemImage: "trash")
-                }
+            }
+            Divider()
+            Button {
+                nodeToRename = node
+                renameText = node.name
+                showRename = true
+            } label: {
+                Label("重命名", systemImage: "pencil")
+            }
+            Button(role: .destructive) {
+                nodeToDelete = node
+                showDeleteConfirm = true
+            } label: {
+                Label(
+                    node.isFolder ? "删除文件夹" : "删除文件",
+                    systemImage: "trash"
+                )
             }
         }
     }
