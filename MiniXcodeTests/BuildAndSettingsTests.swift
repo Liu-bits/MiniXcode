@@ -72,7 +72,7 @@ final class BuildAndSettingsTests: XCTestCase {
         restored.resetToDefaults()
         XCTAssertEqual(restored.appearance, .system)
         XCTAssertEqual(restored.language, .system)
-        XCTAssertNil(defaults.object(forKey: "AppleLanguages"))
+        XCTAssertNil(defaults.persistentDomain(forName: suiteName)?["AppleLanguages"])
     }
 
     func testSettingsLanguageAndAppearanceMapping() {
