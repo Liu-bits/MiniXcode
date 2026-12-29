@@ -344,6 +344,10 @@ struct EditorView: View {
             }.value
             guard !Task.isCancelled else { return }
             deferredFoldRegions = regions
+            // 按文件路径恢复的折叠状态，随当前区域清理失效行号。
+            collapsedFoldLines = EditorAssist.prunedCollapsed(
+                collapsedFoldLines, regions: regions
+            )
         }
         .task(id: file.content) {
             // 打字时持续取消；停手 150ms 后才扫一次折叠区域。
@@ -357,6 +361,14 @@ struct EditorView: View {
             }.value
             guard !Task.isCancelled else { return }
             deferredFoldRegions = regions
+            if !collapsedFoldLines.isEmpty {
+                let pruned = EditorAssist.prunedCollapsed(
+                    collapsedFoldLines, regions: regions
+                )
+                if pruned != collapsedFoldLines {
+                    collapsedFoldLines = pruned
+                }
+            }
         }
         .alert("跳转到行", isPresented: $showGoToLine) {
             TextField("行号（1–\(lineCount)）", text: $goToLineText)
@@ -393,9 +405,12 @@ struct EditorView: View {
             cancelLintFile()
             extractPlan = nil
             extractSelection = nil
-            // 折叠头行号是上一个文件的，带过去会误折新文件的块。
-            collapsedFoldLines = []
+            // 折叠头行号是上一个文件的，带过去会误折新文件的块；
+            // 新文件的折叠状态按路径从持久化存储恢复。
             deferredFoldRegions = []
+            collapsedFoldLines = EditorAssist.loadCollapsedFoldLines(
+                for: file.relativePath
+            )
             rebuildIndex()
             // 预览模式切到不可预览的文件（如 .txt）时回到编辑，
             // 否则整页停在预览画布上。
@@ -403,6 +418,12 @@ struct EditorView: View {
                 previewMode = .editor
             }
             applyDefinitionJumpIfNeeded()
+        }
+        .onChange(of: collapsedFoldLines) { _ in
+            // 折叠状态按文件路径持久化，重开同一文件可恢复。
+            EditorAssist.saveCollapsedFoldLines(
+                collapsedFoldLines, for: file.relativePath
+            )
         }
         .onChange(of: file.content) { newValue in
             // 查找结果随内容重算（大文件防抖，见 refreshMatches）。
@@ -438,6 +459,10 @@ struct EditorView: View {
         .onAppear {
             rebuildIndex()
             applyDefinitionJumpIfNeeded()
+            // 恢复该文件上次的折叠状态（路径为键）。
+            collapsedFoldLines = EditorAssist.loadCollapsedFoldLines(
+                for: file.relativePath
+            )
             // 命令面板在竖屏文件列表里执行编辑器命令时，
             // 编辑器是切过来后才挂载的，请求要在这里消费。
             applyCommandRequestIfNeeded()
