@@ -2333,6 +2333,9 @@ struct EditorView: View {
 enum EditorMetrics {
     static let topInset: CGFloat = 8
     static let leftInset: CGFloat = 8
+    /// 超过这个 UTF-16 长度的文件在连续输入时延后高亮（约 0.15 秒），
+    /// 避免每次按键都在主线程全量重扫 + 重设属性造成卡顿。
+    static let deferredHighlightThreshold = 120_000
 
     /// 行高随设置字号等比缩放（13pt → 19，与 AppSettings.editorLineHeight 一致）。
     static func lineHeight(fontSize: Double) -> CGFloat {
@@ -2729,6 +2732,7 @@ private struct CodeTextView: UIViewRepresentable {
             || coordinator.lastUnmatchedBracketRange != unmatchedBracketRange
         let needsFullHighlight = needsTextSync || styleChanged
         if needsFullHighlight {
+            coordinator.cancelPendingHighlight()
             // 显示文本换了（折叠/展开/外部改动）时选区按旧投影映射到
             // 源码再映射到新投影，光标不跳到无关位置；仅高亮变化时
             // 选区原样保留。
@@ -2836,6 +2840,8 @@ private struct CodeTextView: UIViewRepresentable {
         var pendingProjection: EditorAssist.FoldProjection?
         /// 放行系统编辑时记录的显示坐标编辑，didChange 映射回源码。
         var pendingDisplayEdit: (range: NSRange, replacement: String)?
+        /// 大文件延后高亮任务：连续输入只跑最后一次。
+        private var pendingHighlightWorkItem: DispatchWorkItem?
         /// 合并滚动回调：一帧只同步一次滚动偏移到 SwiftUI 行号槽。
         private var scrollUpdateScheduled = false
 
@@ -2990,17 +2996,22 @@ private struct CodeTextView: UIViewRepresentable {
                 updateCursor(textView)
                 // 重新高亮并恢复光标（匹配/括号区间随即由
                 // updateUIView 按新文本与光标刷新）。
-                parent.applyHighlight(
-                    SwiftHighlighter.highlight(
-                        newDisplay, currentLine: parent.displayCurrentLine,
-                        fontSize: parent.fontSize, theme: parent.theme,
-                        matchRanges: parent.matchRanges,
-                        activeMatchRange: parent.activeMatchRange,
-                        bracketRanges: parent.bracketRanges,
-                        unmatchedBracketRange: parent.unmatchedBracketRange
-                    ),
-                    to: textView
-                )
+                if newDisplay.utf16.count > EditorMetrics.deferredHighlightThreshold {
+                    scheduleDeferredHighlight(for: textView, text: newDisplay)
+                } else {
+                    cancelPendingHighlight()
+                    parent.applyHighlight(
+                        SwiftHighlighter.highlight(
+                            newDisplay, currentLine: parent.displayCurrentLine,
+                            fontSize: parent.fontSize, theme: parent.theme,
+                            matchRanges: parent.matchRanges,
+                            activeMatchRange: parent.activeMatchRange,
+                            bracketRanges: parent.bracketRanges,
+                            unmatchedBracketRange: parent.unmatchedBracketRange
+                        ),
+                        to: textView
+                    )
+                }
                 lastDisplayText = newDisplay
                 return
             }
@@ -3038,6 +3049,42 @@ private struct CodeTextView: UIViewRepresentable {
             )
         }
 
+        func cancelPendingHighlight() {
+            pendingHighlightWorkItem?.cancel()
+            pendingHighlightWorkItem = nil
+        }
+
+        /// 大文件输入时合并高亮：停手约 0.15 秒后只做一次全量着色，
+        /// 输入过程中保留 UIKit 继承的输入属性，不卡主线程。
+        private func scheduleDeferredHighlight(
+            for textView: UITextView, text: String
+        ) {
+            cancelPendingHighlight()
+            let work = DispatchWorkItem { [weak self, weak textView] in
+                guard let self, let textView, textView.text == text else {
+                    return
+                }
+                self.pendingHighlightWorkItem = nil
+                self.parent.applyHighlight(
+                    SwiftHighlighter.highlight(
+                        text, currentLine: self.parent.displayCurrentLine,
+                        fontSize: self.parent.fontSize,
+                        theme: self.parent.theme,
+                        matchRanges: self.parent.matchRanges,
+                        activeMatchRange: self.parent.activeMatchRange,
+                        bracketRanges: self.parent.bracketRanges,
+                        unmatchedBracketRange: self.parent.unmatchedBracketRange
+                    ),
+                    to: textView
+                )
+                self.lastDisplayText = text
+            }
+            pendingHighlightWorkItem = work
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + 0.15, execute: work
+            )
+        }
+
         /// 在源码坐标上应用一次编辑：平移折叠头行、重算投影、
         /// 同步绑定与显示。匹配/括号高亮先清空，updateUIView
         /// 按新文本刷新（last* 已重置，保证它会重绘）。
@@ -3046,6 +3093,7 @@ private struct CodeTextView: UIViewRepresentable {
             sourceCursorOffset: Int? = nil,
             displaySelectionOverride: NSRange? = nil
         ) {
+            cancelPendingHighlight()
             let source = parent.text
             let newSource = edit.applying(to: source)
             guard newSource != source else { return }

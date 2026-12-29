@@ -197,7 +197,7 @@ struct SettingsView: View {
         } header: {
             Text(s.t("字体", "Font"))
         } footer: {
-            Text(s.t("等宽字体，行高随字号等比缩放，行号与断点槽保持对齐。实际字号还会叠加系统动态字体（封顶约 2.2 倍）。",
+            Text(s.t("等宽字体，行高随字号等比缩放，行号与断点标记保持对齐。实际字号还会叠加系统动态字体（封顶约 2.2 倍）。",
                      "Monospaced font; line height scales with size so line numbers and the breakpoint gutter stay aligned. The effective size also follows system Dynamic Type (capped at about 2.2x)."))
         }
     }
