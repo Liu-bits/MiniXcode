@@ -322,7 +322,7 @@ struct SlotsView: View {
     private func signingExpiryText(_ slot: SigningSlot) -> String? {
         let isPaid = store.signingManager.loginState.isPaidDeveloper
         guard let expiry = slot.effectiveExpiry(isPaidDeveloper: isPaid) else {
-            return "到期时间未知（.p12 加密包未解析）"
+            return "到期时间未知（证书受密码保护）"
         }
         let formatter = DateFormatter()
         formatter.dateStyle = .medium

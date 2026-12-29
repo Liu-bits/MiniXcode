@@ -2591,6 +2591,7 @@ final class WorkspaceStore: ObservableObject {
     /// 把原因放进 lastError，不登记假材料。
     @discardableResult
     func importSigningMaterial(url: URL) -> String? {
+        lastError = nil
         let granted = url.startAccessingSecurityScopedResource()
         defer {
             if granted { url.stopAccessingSecurityScopedResource() }
