@@ -105,7 +105,17 @@ struct ProjectSearchView: View {
             }
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled else { return }
-            runSearch()
+            // 全项目正则搜索放到后台线程，大项目输入时不卡主线程。
+            let files = store.fileSnapshots
+            let query = self.query
+            let options = self.options
+            let result = await Task.detached(priority: .userInitiated) {
+                ProjectSearch.search(
+                    files: files, query: query, options: options
+                )
+            }.value
+            guard !Task.isCancelled else { return }
+            outcome = result
         }
         .confirmationDialog(
             replaceConfirmTitle,

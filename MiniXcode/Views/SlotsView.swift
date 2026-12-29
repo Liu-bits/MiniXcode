@@ -419,9 +419,11 @@ struct SlotsView: View {
             guard let url = urls.first else { return }
             // 真解析在 WorkspaceStore 里后台跑，解析成功后自动开始提取。
             store.importArchive(url: url)
-            if case .failed(let message) = store.archiveState {
-                importError = message
+            if let error = store.lastError {
+                importError = error
                 store.lastError = nil
+            } else if case .failed(let message) = store.archiveState {
+                importError = message
             }
         }
     }
