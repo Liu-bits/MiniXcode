@@ -73,4 +73,44 @@ final class SymbolNavigatorAlignmentTests: XCTestCase {
         XCTAssertTrue(propertyRows.contains { $0.node.entry.title == "count" })
         XCTAssertFalse(propertyRows.contains { $0.node.entry.title == "helper" })
     }
+
+    func testProjectScopePrunesEmptyGroupsAfterFiltering() {
+        let files = [
+            ProjectFileSnapshot(path: "A.swift", content: "// MARK: - Foo\n")
+        ]
+        let nodes = FileOutline.buildProject(files: files)
+        XCTAssertEqual(nodes.count, 1)
+        let filtered = FileOutline.filtered(nodes, filter: .functions)
+        XCTAssertTrue(filtered.isEmpty)
+    }
+
+    func testProjectScopeSearchDoesNotKeepEmptyFileGroups() {
+        let files = [
+            ProjectFileSnapshot(path: "A.swift", content: "// MARK: - Foo\n")
+        ]
+        let nodes = FileOutline.buildProject(files: files)
+        XCTAssertTrue(FileOutline.search(nodes, query: "zzz").isEmpty)
+        XCTAssertTrue(FileOutline.search(nodes, query: "A.swift").isEmpty)
+    }
+
+    func testJumpTargetPathUsesSymbolPathOrFallback() {
+        let symbol = ProjectSymbol(
+            name: "Beta", kind: .struct, filePath: "B.swift",
+            line: 1, nameRange: NSRange(location: 0, length: 4),
+            containerName: nil, detail: ""
+        )
+        XCTAssertEqual(
+            FileOutline.jumpTargetPath(
+                for: .symbol(symbol), fallback: "A.swift"
+            ),
+            "B.swift"
+        )
+        XCTAssertEqual(
+            FileOutline.jumpTargetPath(
+                for: .mark(title: "X", line: 1, range: NSRange(location: 0, length: 0)),
+                fallback: "A.swift"
+            ),
+            "A.swift"
+        )
+    }
 }

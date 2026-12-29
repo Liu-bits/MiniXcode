@@ -163,6 +163,14 @@ enum FileOutline {
 
     // MARK: 拍平 / 筛选 / 搜索
 
+    /// 全项目符号跳转的目标路径：符号带文件路径时用它，
+    /// MARK/文件分组等无路径条目回退到当前文件路径。
+    static func jumpTargetPath(
+        for entry: OutlineEntry, fallback: String = ""
+    ) -> String {
+        entry.symbol?.filePath ?? fallback
+    }
+
     /// 全项目符号大纲：按文件分组，每个文件节点下挂该文件的
     /// 符号树（与单文件大纲一致）。空文件/无符号文件不出现。
     static func buildProject(files: [ProjectFileSnapshot]) -> [OutlineNode] {
@@ -217,17 +225,41 @@ enum FileOutline {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return [] }
         var matches: [OutlineNode] = []
-        func walk(_ nodes: [OutlineNode]) {
+        func collectSymbols(
+            _ nodes: [OutlineNode], into result: inout [OutlineNode]
+        ) {
             for node in nodes {
                 if filter.includes(node.entry), matchesQuery(node, trimmed) {
-                    matches.append(node)
+                    result.append(node)
                 }
-                walk(node.children)
+                collectSymbols(node.children, into: &result)
+            }
+        }
+        func walk(_ nodes: [OutlineNode]) {
+            for node in nodes {
+                if node.entry.isFileGroup {
+                    // 全项目文件分组：只保留组内有匹配符号的组，
+                    // 不把空组或仅文件名命中的空组放进结果。
+                    var groupMatches: [OutlineNode] = []
+                    collectSymbols(node.children, into: &groupMatches)
+                    if !groupMatches.isEmpty {
+                        matches.append(node)
+                        matches.append(contentsOf: groupMatches)
+                    }
+                } else {
+                    if filter.includes(node.entry), matchesQuery(node, trimmed) {
+                        matches.append(node)
+                    }
+                    walk(node.children)
+                }
             }
         }
         walk(nodes)
+        let hasFileGroup = matches.contains { $0.entry.isFileGroup }
+        if !hasFileGroup {
+            matches.sort { $0.line < $1.line }
+        }
         return matches
-            .sorted { $0.line < $1.line }
             .map {
                 OutlineRow(
                     node: $0, depth: 0,
@@ -245,11 +277,21 @@ enum FileOutline {
         guard filter != .all else { return nodes }
         func prune(_ node: OutlineNode) -> OutlineNode? {
             let children = node.children.compactMap(prune)
+            // 全项目文件分组：过滤后若组内没有符号，把空组剪掉，
+            // 不留只有文件名或 MARK 路标的空分组。
+            if node.entry.isFileGroup {
+                guard children.contains(where: hasSymbol) else { return nil }
+            }
             guard filter.includes(node.entry) || !children.isEmpty
             else { return nil }
             var copy = node
             copy.children = children
             return copy
+        }
+
+        func hasSymbol(_ node: OutlineNode) -> Bool {
+            if node.entry.symbol != nil { return true }
+            return node.children.contains(where: hasSymbol)
         }
         return nodes.compactMap(prune)
     }

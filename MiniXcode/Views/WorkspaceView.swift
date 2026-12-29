@@ -1035,7 +1035,9 @@ struct WorkspaceView: View {
         let currentPath = outlineFileID.flatMap {
             store.node(id: $0)?.relativePath
         } ?? ""
-        let targetPath = entry.symbol?.filePath ?? currentPath
+        let targetPath = FileOutline.jumpTargetPath(
+            for: entry, fallback: currentPath
+        )
         guard let target = store.allFiles.first(where: {
             $0.relativePath == targetPath
         }) else { return }
@@ -1045,8 +1047,12 @@ struct WorkspaceView: View {
             line: entry.line
         )
         if side == .primary {
-            store.currentLine = entry.line
-            store.pendingDefinitionJump = request
+            // 跨文件时真正打开目标文件并定位；同文件也走同一路径，
+            // 保证选中与高亮一致。
+            _ = store.jumpToLocation(
+                filePath: target.relativePath, range: entry.nameRange,
+                line: entry.line
+            )
         } else {
             layout.focus(.secondary)
             layout.openInSecondary(fileID: target.id)

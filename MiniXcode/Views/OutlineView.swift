@@ -294,7 +294,14 @@ struct OutlineView: View {
             }
 
             Button {
-                guard !entry.isFileGroup else { return }
+                if entry.isFileGroup {
+                    if collapsed.contains(entry.id) {
+                        collapsed.remove(entry.id)
+                    } else {
+                        collapsed.insert(entry.id)
+                    }
+                    return
+                }
                 onJump(entry)
                 dismiss()
             } label: {

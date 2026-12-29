@@ -341,7 +341,9 @@ struct FileWindowView: View {
     /// 大纲/面包屑跳转：当前文件直接定位；全项目范围下
     /// 跨文件时新开窗口（或回退到工作区主窗格）。
     private func jump(to entry: OutlineEntry, in node: FileNode) {
-        let targetPath = entry.symbol?.filePath ?? node.relativePath
+        let targetPath = FileOutline.jumpTargetPath(
+            for: entry, fallback: node.relativePath
+        )
         if targetPath == node.relativePath {
             currentLine = entry.line
             jumpRequest = store.makeJumpRequest(
