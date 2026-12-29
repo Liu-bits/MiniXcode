@@ -2542,12 +2542,10 @@ private struct CodeTextView: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.parent = self
         let needsTextSync = textView.text != projection.displayText
+        // 当前行/括号变化不触发全文重高亮：那是滚动闪烁卡顿的主因。
         let highlightChanged =
-            coordinator.lastDisplayCurrentLine != displayCurrentLine
-            || coordinator.lastMatchRanges != matchRanges
+            coordinator.lastMatchRanges != matchRanges
             || coordinator.lastActiveMatchRange != activeMatchRange
-            || coordinator.lastBracketRanges != bracketRanges
-            || coordinator.lastUnmatchedBracketRange != unmatchedBracketRange
             || coordinator.lastFontSize != fontSize
             || coordinator.lastTheme != theme
         // 背景/正文色每帧对齐主题（便宜），语法色走下面的重高亮。

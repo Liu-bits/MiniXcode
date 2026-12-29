@@ -33,11 +33,10 @@ struct SlotsView: View {
                 }
 
                 archiveSection
-                slotsSection
                 signingSection
                 downloadSection
             }
-            .navigationTitle("工具链槽位")
+            .navigationTitle("工具链")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -45,20 +44,17 @@ struct SlotsView: View {
                 }
             }
             .fileImporter(
-                isPresented: $showImporter,
-                allowedContentTypes: Self.importableTypes,
-                allowsMultipleSelection: false
-            ) { result in
-                handleImport(result)
-            }
-            .fileImporter(
-                isPresented: $showSigningImporter,
-                allowedContentTypes: Self.signingImportableTypes(
-                    for: pendingSigningKind
+                isPresented: Binding(
+                    get: { showImporter || showSigningImporter },
+                    set: { if !$0 { showImporter = false; showSigningImporter = false } }
                 ),
+                allowedContentTypes: showSigningImporter
+                    ? Self.signingImportableTypes(for: pendingSigningKind)
+                    : Self.importableTypes,
                 allowsMultipleSelection: false
             ) { result in
-                handleSigningImport(result)
+                if showSigningImporter { handleSigningImport(result) }
+                else { handleImport(result) }
             }
             .alert("导入失败", isPresented: Binding(
                 get: { importError != nil },
@@ -90,7 +86,7 @@ struct SlotsView: View {
             HStack {
                 Image(systemName: store.toolchainReady ? "checkmark.seal.fill" : "shippingbox.fill")
                     .foregroundStyle(store.toolchainReady ? Color.green : MXTheme.accent)
-                Text(store.toolchainReady ? "工具链槽位已就绪" : "工具链未就绪")
+                Text(store.toolchainReady ? "工具链已就绪" : "工具链未就绪")
                     .font(.headline)
                 Spacer()
                 Text("\(store.readySlotCount)/\(store.archiveSlots.count)")
@@ -129,7 +125,7 @@ struct SlotsView: View {
             case .extracting(let fraction, let currentPath):
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("正在提取到槽位… \(Int(fraction * 100))%")
+                        Text("正在提取… \(Int(fraction * 100))%")
                             .font(.subheadline.weight(.medium))
                         Spacer()
                         Button("取消", role: .destructive) {
@@ -199,7 +195,7 @@ struct SlotsView: View {
                 }
 
                 HStack {
-                    Button("提取到槽位") {
+                    Button("开始提取") {
                         store.extractArchive()
                     }
                     .buttonStyle(.borderedProminent)

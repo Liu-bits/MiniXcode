@@ -797,7 +797,7 @@ struct WorkspaceView: View {
                         Button {
                             showSlots = true
                         } label: {
-                            Label("导入 Xcode 安装包（\(store.readySlotCount)/\(store.archiveSlots.count) 槽位就绪）",
+                            Label("导入 Xcode 安装包",
                                   systemImage: "shippingbox")
                         }
                         .buttonStyle(.bordered)
@@ -1637,7 +1637,7 @@ struct WorkspaceView: View {
                     .foregroundStyle(store.toolchainReady ? Color.green : Color.orange)
             }
             .accessibilityLabel(
-                store.toolchainReady ? "工具链槽位，已就绪" : "工具链槽位，未就绪"
+                store.toolchainReady ? "工具链已就绪" : "工具链未就绪"
             )
 
             Button {
@@ -1998,25 +1998,6 @@ struct InspectorView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            Section("工具链槽位") {
-                LabeledContent("就绪", value: "\(store.readySlotCount)/\(store.archiveSlots.count)")
-                ForEach(store.archiveSlots) { slot in
-                    HStack {
-                        Image(systemName: slot.isReady ? "checkmark.circle.fill" : "circle.dashed")
-                            .foregroundStyle(slot.isReady ? Color.green : Color.secondary)
-                            .accessibilityHidden(true)
-                        Text(slot.kind.displayName)
-                        Spacer()
-                        Text(slot.isReady ? slot.versionDisplayText : slot.state.displayText)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    .font(.subheadline)
-                }
-                Text(store.readiness.summary)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
         }
         .scrollContentBackground(.hidden)
     }
@@ -2034,7 +2015,7 @@ struct InspectorView: View {
                 ForEach(store.signingManager.slots) { slot in
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
-                            Text("\(slot.kind.displayName)槽位")
+                            Text(slot.kind.displayName)
                             Spacer()
                             Text(slot.isInstalled
                                 ? (slot.displayName.isEmpty ? "已安装" : slot.displayName)
@@ -2064,7 +2045,7 @@ struct InspectorView: View {
                 Text(store.signingManager.renewalAssessment().message)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text("导入/更换证书与描述文件在顶部「工具链槽位」页的签名区。")
+                Text("导入/更换证书与描述文件在顶部「工具链」页的签名区。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
