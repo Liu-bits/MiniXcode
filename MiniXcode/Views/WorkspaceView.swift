@@ -2890,7 +2890,11 @@ struct ProjectsView: View {
     private func exportZip(projectID: UUID) {
         guard let exported = store.makeProjectZip(
             projectID: projectID
-        ) else { return }
+        ) else {
+            createError = store.lastError ?? "导出项目失败。"
+            store.lastError = nil
+            return
+        }
         zipExportDocument = ZipFileDocument(data: exported.data)
         zipExportFileName = exported.fileName
         showZipExporter = true
