@@ -128,9 +128,18 @@ enum EditorSearch {
 
     /// 某 UTF-16 偏移所在行号（1 起）。
     static func lineNumber(forOffset offset: Int, in text: String) -> Int {
-        let ns = text as NSString
-        let clamped = min(max(0, offset), ns.length)
-        let prefix = ns.substring(to: clamped)
-        return prefix.components(separatedBy: "\n").count
+        let length = (text as NSString).length
+        let clamped = min(max(0, offset), length)
+        guard clamped > 0 else { return 1 }
+        // 只数换行，不截子串、不分配整组行字符串：光标每次移动都会
+        // 调用这里，长文件里 substring + components 会造成打字卡顿。
+        var line = 1
+        var index = 0
+        for unit in text.utf16 {
+            if index >= clamped { break }
+            if unit == 0x0A { line += 1 }
+            index += 1
+        }
+        return line
     }
 }
