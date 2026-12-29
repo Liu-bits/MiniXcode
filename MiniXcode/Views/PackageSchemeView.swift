@@ -173,7 +173,7 @@ private struct PackageDependenciesPane: View {
                 }
                 .buttonStyle(.plain)
                 .mxAccessibilitySelected(
-                    scheme.id == store.selectedScheme?.id
+                    dependency.id == store.selectedScheme?.id
                 )
             }
             .onDelete { offsets in
@@ -512,10 +512,10 @@ private struct SchemeConfigPane: View {
                     store.selectScheme(id: scheme.id)
                 } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: scheme.id == store.selectedScheme?.id
+                        Image(systemName: dependency.id == store.selectedScheme?.id
                             ? "checkmark.circle.fill" : "circle")
                             .foregroundStyle(
-                                scheme.id == store.selectedScheme?.id
+                                dependency.id == store.selectedScheme?.id
                                     ? MXTheme.accent : Color.secondary
                             )
                         VStack(alignment: .leading, spacing: 2) {
@@ -641,7 +641,7 @@ private struct SchemeConfigPane: View {
                     }
                 }
                 .onDelete { offsets in
-                    draft?.launchArguments.remove(
+                    draft.launchArguments.remove(
                         atOffsets: offsets
                     )
                 }
