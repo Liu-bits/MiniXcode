@@ -13,10 +13,11 @@ struct OutlineView: View {
     var onJump: (OutlineEntry) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var outline: [OutlineNode]
+    @State private var outline: [OutlineNode] = []
     @State private var query = ""
     @State private var filter: OutlineFilter = .all
     @State private var collapsed: Set<String> = []
+    @State private var isBuilding = false
 
     init(
         filePath: String,
@@ -28,9 +29,6 @@ struct OutlineView: View {
         self.content = content
         self.currentLine = currentLine
         self.onJump = onJump
-        _outline = State(initialValue: FileOutline.build(
-            path: filePath, content: content
-        ))
     }
 
     private var isSwift: Bool { SymbolIndex.isSwiftPath(filePath) }
@@ -58,6 +56,14 @@ struct OutlineView: View {
                 searchBar
                 Divider()
                 contentList
+            }
+            .task(id: "\(filePath)|\(content.count)|\(content.hashValue)") {
+                isBuilding = true
+                let built = await Task.detached(priority: .userInitiated) {
+                    FileOutline.build(path: filePath, content: content)
+                }.value
+                outline = built
+                isBuilding = false
             }
             .navigationTitle("文件大纲")
             .navigationBarTitleDisplayMode(.inline)
@@ -147,6 +153,14 @@ struct OutlineView: View {
                 icon: "list.bullet.indent",
                 text: "只有 Swift 文件有符号大纲，这个文件不是 Swift 源码。"
             )
+        } else if isBuilding {
+            VStack(spacing: 12) {
+                ProgressView()
+                Text("正在扫描符号…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if outline.isEmpty {
             emptyState(
                 icon: "list.bullet.indent",
