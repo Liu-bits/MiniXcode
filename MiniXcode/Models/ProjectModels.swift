@@ -481,10 +481,12 @@ final class WorkspaceStore: ObservableObject {
             .store(in: &cancellables)
 
         // 签名材料变化 → 同步 signingTools 槽位 + 持久化登记（只存元数据）。
+        // @Published 在 willSet 发新值，此时 signingManager.slots 还是旧值，
+        // 必须用 sink 收到的新数组判断就绪，否则槽位永远慢一拍。
         signingManager.$slots
-            .sink { [weak self] _ in
-                self?.syncSigningSlot()
-                self?.persistSigningSlots()
+            .sink { [weak self] slots in
+                self?.syncSigningSlot(slots: slots)
+                self?.persistSigningSlots(slots: slots)
             }
             .store(in: &cancellables)
 
@@ -2537,13 +2539,25 @@ final class WorkspaceStore: ObservableObject {
     // MARK: 签名（SigningManager 为真相源）
 
     var signingReady: Bool {
-        signingManager.installedSlots.count == SigningSlotKind.allCases.count
-            && signingManager.slots.allSatisfy {
-                let status = $0.status(
-                    now: Date(), isPaidDeveloper: signingManager.loginState.isPaidDeveloper
-                )
-                return status == .valid || status == .expiringSoon
-            }
+        Self.isSigningReady(
+            slots: signingManager.slots,
+            isPaidDeveloper: signingManager.loginState.isPaidDeveloper
+        )
+    }
+
+    private static func isSigningReady(
+        slots: [SigningSlot], isPaidDeveloper: Bool
+    ) -> Bool {
+        let installed = slots.filter(\.isInstalled)
+        guard installed.count == SigningSlotKind.allCases.count else {
+            return false
+        }
+        return installed.allSatisfy {
+            let status = $0.status(
+                now: Date(), isPaidDeveloper: isPaidDeveloper
+            )
+            return status == .valid || status == .expiringSoon
+        }
     }
 
     /// 只收邮箱、不收密码；真服务未接入时如实返回失败原因。
@@ -2582,12 +2596,12 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    private func persistSigningSlots() {
+    private func persistSigningSlots(slots: [SigningSlot]? = nil) {
         do {
             try FileManager.default.createDirectory(
                 at: toolchainRoot, withIntermediateDirectories: true
             )
-            try signingManager.encodeSlots().write(
+            try signingManager.encodeSlots(slots ?? signingManager.slots).write(
                 to: signingSlotsURL, options: [.atomic]
             )
         } catch {
@@ -2659,9 +2673,7 @@ final class WorkspaceStore: ObservableObject {
         let certificate = signingManager.slot(for: .certificate)
         let profile = signingManager.slot(for: .provisioningProfile)
         guard certificate.isInstalled, profile.isInstalled else {
-            if signingManager.loginState.isSignedIn {
-                signingManager.signOut()
-            }
+            signingManager.signOut()
             return
         }
         let teamID = profile.teamID ?? certificate.teamID
@@ -2676,9 +2688,17 @@ final class WorkspaceStore: ObservableObject {
         } else {
             isPaid = false
         }
-        signingManager.recordExternallyVerifiedSession(
-            email: email, teamID: teamID, isPaidDeveloper: isPaid
-        )
+        if Self.isSigningReady(
+            slots: signingManager.slots, isPaidDeveloper: isPaid
+        ) {
+            signingManager.recordExternallyVerifiedSession(
+                email: email, teamID: teamID, isPaidDeveloper: isPaid
+            )
+        } else {
+            signingManager.recordExpiredSession(email: email)
+        }
+        // 付费/免费身份会影响推导出的到期时间，会话更新后重算一次。
+        syncSigningSlot()
     }
 
     // MARK: GitHub 仓库导入（与 PocketCommit 打通）
@@ -3116,9 +3136,12 @@ final class WorkspaceStore: ObservableObject {
     /// 证书+描述文件都装好且未过期 → signingTools 槽位就绪。
     /// 材料只登记元数据（SigningManager），不落文件，所以该槽位
     /// 不做 verifyOnDisk，重启后由本方法重新同步。
-    private func syncSigningSlot() {
+    private func syncSigningSlot(slots: [SigningSlot]? = nil) {
         let current = ArchiveSlotCatalog.slot(.signingTools, in: archiveSlots)
-        let ready = signingReady
+        let ready = Self.isSigningReady(
+            slots: slots ?? signingManager.slots,
+            isPaidDeveloper: signingManager.loginState.isPaidDeveloper
+        )
         guard (current?.isReady ?? false) != ready else { return }
         let slot = ArchiveSlot(
             kind: .signingTools,

@@ -206,17 +206,14 @@ struct SlotsView: View {
     private var signingSection: some View {
         Section {
             HStack(spacing: 8) {
-                Image(systemName: store.signingManager.loginState.isSignedIn
+                Image(systemName: store.signingReady
                     ? "checkmark.seal.fill" : "seal")
-                    .foregroundStyle(store.signingManager.loginState.isSignedIn
+                    .foregroundStyle(store.signingReady
                         ? Color.green : Color.secondary)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(store.signingManager.loginState.isSignedIn
-                        ? "签名材料已就绪" : "尚未导入完整签名材料")
+                    Text(signingSummaryTitle)
                         .font(.subheadline.weight(.medium))
-                    Text(store.signingManager.loginState.isSignedIn
-                        ? store.signingManager.loginState.displayText
-                        : "导入证书和描述文件后即可用于签名，不需要在这里输入 Apple ID 密码。")
+                    Text(signingSummaryMessage)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -237,6 +234,22 @@ struct SlotsView: View {
         } footer: {
             Text(store.signingManager.serviceNotice)
         }
+    }
+
+    private var signingSummaryTitle: String {
+        if store.signingReady { return "签名材料已就绪" }
+        if case .sessionExpired = store.signingManager.loginState {
+            return "签名材料已过期"
+        }
+        return "尚未导入完整签名材料"
+    }
+
+    private var signingSummaryMessage: String {
+        if store.signingReady { return store.signingManager.loginState.displayText }
+        if case .sessionExpired = store.signingManager.loginState {
+            return store.signingManager.loginState.displayText
+        }
+        return "导入证书和描述文件后即可用于签名，不需要在这里输入 Apple ID 密码。"
     }
 
     private func signingSlotRow(_ slot: SigningSlot) -> some View {
@@ -406,9 +419,11 @@ struct SlotsView: View {
             guard let url = urls.first else { return }
             // 真解析在 WorkspaceStore 里后台跑，解析成功后自动开始提取。
             store.importArchive(url: url)
-            if case .failed(let message) = store.archiveState {
-                importError = message
+            if let error = store.lastError {
+                importError = error
                 store.lastError = nil
+            } else if case .failed(let message) = store.archiveState {
+                importError = message
             }
         }
     }

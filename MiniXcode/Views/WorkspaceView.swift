@@ -28,6 +28,10 @@ struct WorkspaceView: View {
     private var supportsMultipleScenes: Bool { UIApplication.shared.supportsMultipleScenes }
 
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    /// 两栏布局的导航器开关（iPhone 横屏 / iPad 竖屏）。
+    /// NavigationSplitView 在 compact 宽度会自动折叠成单栏，
+    /// 这里用固定 HStack 保证横屏手机始终是真正的两栏。
+    @State private var showTwoColumnSidebar = true
     @State private var showConsole = true
     /// 竖屏单文件首次进入时自动收起底部控制台，把空间留给编辑器。
     @State private var consoleAutoHidden = false
@@ -125,17 +129,11 @@ struct WorkspaceView: View {
             }
             .onAppear {
                 currentLayoutMode = mode
-                if mode == .singleColumn, !consoleAutoHidden {
-                    consoleAutoHidden = true
-                    showConsole = false
-                }
+                applyInitialConsoleVisibility(for: mode)
             }
             .onChange(of: mode) { newMode in
                 currentLayoutMode = newMode
-                if newMode == .singleColumn, !consoleAutoHidden {
-                    consoleAutoHidden = true
-                    showConsole = false
-                }
+                applyInitialConsoleVisibility(for: newMode)
             }
         }
         .tint(MXTheme.accent)
@@ -511,15 +509,39 @@ struct WorkspaceView: View {
         .toolbar { runToolbar(mode: .threeColumn) }
     }
 
+    private var twoColumnSidebarWidth: CGFloat {
+        horizontalSizeClass == .compact ? 200 : 240
+    }
+
+    /// 两栏布局：文件树 + 编辑器并排。不用 NavigationSplitView，
+    /// 因为它在 compact 宽度（iPhone 横屏）会折叠成单栏，
+    /// 达不到 Xcode 式两栏并排。
     private var twoColumnLayout: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            fileTree()
-                .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 320)
-        } detail: {
-            editorColumn
+        NavigationStack {
+            HStack(spacing: 0) {
+                if showTwoColumnSidebar {
+                    fileTree()
+                        .frame(width: twoColumnSidebarWidth)
+                    Divider()
+                }
+                editorColumn
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .navigationTitle(store.projectName)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { runToolbar(mode: .twoColumn) }
         }
-        .navigationSplitViewStyle(.balanced)
-        .toolbar { runToolbar(mode: .twoColumn) }
+    }
+
+    /// 竖屏单栏默认收起控制台；iPhone 横屏两栏高度很矮，
+    /// 也默认收起控制台，把空间留给编辑器，可随时从工具栏打开。
+    private func applyInitialConsoleVisibility(for mode: LayoutMode) {
+        let tightHeight = mode == .twoColumn
+            && verticalSizeClass == .compact
+        guard mode == .singleColumn || tightHeight else { return }
+        guard !consoleAutoHidden else { return }
+        consoleAutoHidden = true
+        showConsole = false
     }
 
     private var singleColumnLayout: some View {
@@ -1417,8 +1439,7 @@ struct WorkspaceView: View {
             }
         case .twoColumn:
             withAnimation {
-                columnVisibility = columnVisibility == .all
-                    ? .detailOnly : .all
+                showTwoColumnSidebar.toggle()
             }
         case .singleColumn:
             break  // 竖屏单栏没有导航器开关，命令已置灰说明
@@ -1625,7 +1646,12 @@ struct WorkspaceView: View {
             if mode != .singleColumn {
                 Button {
                     withAnimation {
-                        columnVisibility = columnVisibility == .all ? (mode == .threeColumn ? .doubleColumn : .detailOnly) : .all
+                        if mode == .threeColumn {
+                            columnVisibility = columnVisibility == .all
+                                ? .doubleColumn : .all
+                        } else {
+                            showTwoColumnSidebar.toggle()
+                        }
                     }
                 } label: {
                     Image(systemName: "sidebar.left")

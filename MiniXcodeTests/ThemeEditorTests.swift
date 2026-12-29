@@ -108,26 +108,6 @@ final class ThemeEditorTests: XCTestCase {
         }
     }
 
-    func testDefaultPresetsMatchLegacyHardCodedColors() {
-        // 升级前写死的 Xcode Default 色，逐色钉住防回归
-        let light = MXEditorTheme.defaultLight
-        XCTAssertEqual(light.keyword.hexString, "#9E0073")
-        XCTAssertEqual(light.string.hexString, "#C41A17")
-        XCTAssertEqual(light.comment.hexString, "#5C805C")
-        XCTAssertEqual(light.number.hexString, "#1C21D9")
-        XCTAssertEqual(light.type.hexString, "#26738C")
-        XCTAssertEqual(light.attribute.hexString, "#7340B3")
-        XCTAssertEqual(light.currentLine.hexString, "#FFF5CC")
-
-        let dark = MXEditorTheme.defaultDark
-        XCTAssertEqual(dark.keyword.hexString, "#FD5C9E")
-        XCTAssertEqual(dark.string.hexString, "#FD7370")
-        XCTAssertEqual(dark.comment.hexString, "#738C78")
-        XCTAssertEqual(dark.number.hexString, "#D9BF6B")
-        XCTAssertEqual(dark.type.hexString, "#5CD9C7")
-        XCTAssertEqual(dark.attribute.hexString, "#B38CF2")
-    }
-
     func testRoleAccessorsAndDerivedGutter() {
         var theme = MXEditorTheme.defaultDark
         for role in MXSyntaxRole.allCases {

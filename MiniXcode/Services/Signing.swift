@@ -205,9 +205,9 @@ public final class SigningManager: ObservableObject {
 
     public let isRealAppleServiceConnected = false
     public var serviceNotice: String {
-        "当前可用的签名链路是材料导入：导入证书（.cer/.crt/.p12）和描述文件"
-            + "（.mobileprovision）后，本机会解析名称、Team ID、Bundle ID 与到期时间，"
-            + "并复制到 App 沙盒供签名使用；不需要也不会保存 Apple ID 密码。"
+        "导入证书（.cer/.crt/.p12）和描述文件（.mobileprovision）后，"
+            + "App 会在本机解析名称、Team ID、Bundle ID 与到期时间并用于签名；"
+            + "不需要也不会保存 Apple ID 密码。"
     }
 
     public init(
@@ -255,6 +255,12 @@ public final class SigningManager: ObservableObject {
         if let email = loginState.email {
             loginState = .sessionExpired(email: email)
         }
+    }
+
+    /// 本地导入的材料已齐全但证书/描述文件过期：明确告诉用户要更新，
+    /// 不把过期材料显示成“已就绪”。
+    public func recordExpiredSession(email: String) {
+        loginState = .sessionExpired(email: email)
     }
 
     public func signOut() {
@@ -415,6 +421,12 @@ public final class SigningManager: ObservableObject {
     // MARK: Slot persistence (metadata only, no secrets)
 
     public func encodeSlots() throws -> Data {
+        try encodeSlots(slots)
+    }
+
+    /// 编码指定数组：@Published 的 willSet 阶段 slots 还没更新，
+    /// 调用方拿到新数组时用这个入口立即持久化，不落后一拍。
+    public func encodeSlots(_ slots: [SigningSlot]) throws -> Data {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys]
