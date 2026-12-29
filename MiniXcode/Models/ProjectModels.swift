@@ -2623,9 +2623,20 @@ final class WorkspaceStore: ObservableObject {
         do {
             data = try Data(contentsOf: url)
         } catch {
-            lastError = "读取文件失败：\(error.localizedDescription)"
-            log(.error, lastError ?? "")
-            return nil
+            // LiveContainer 等环境下选择器给的地址可能直接读不到，
+            // 再试一次复制到临时目录读取。
+            let temp = FileManager.default.temporaryDirectory.appendingPathComponent(
+                "mx-signing-\(UUID().uuidString).\(url.pathExtension)"
+            )
+            defer { try? FileManager.default.removeItem(at: temp) }
+            if (try? FileManager.default.copyItem(at: url, to: temp)) != nil,
+               let copied = try? Data(contentsOf: temp) {
+                data = copied
+            } else {
+                lastError = "读取文件失败：\(error.localizedDescription)"
+                log(.error, lastError ?? "")
+                return nil
+            }
         }
         switch signingManager.importMaterial(
             data: data, fileName: url.lastPathComponent
@@ -3241,7 +3252,8 @@ final class WorkspaceStore: ObservableObject {
                 if archiveAccessGranted { url.stopAccessingSecurityScopedResource() }
                 archiveAccessGranted = false
             } else {
-                let message = "打不开「\(url.lastPathComponent)」：文件选择器没有给读取权限。"
+                let message = "打不开「\(url.lastPathComponent)」："
+                    + "文件选择器没有给读取权限，或临时空间不足。"
                 archiveState = .failed(message: message)
                 log(.error, message)
                 releaseArchiveAccess()
