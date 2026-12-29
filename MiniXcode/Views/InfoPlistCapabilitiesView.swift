@@ -145,16 +145,16 @@ struct InfoPlistCapabilitiesView: View {
         Section {
             Label(
                 s.t(
-                    "这里改的是项目 Info.plist 的四个键；需构建后端"
-                        + "把项目 Info.plist 写入最终 .app 的 "
-                        + "Info.plist 才生效。后台模式还需对应代码、"
+                    "这里改的是项目 Info.plist 的四个键；需在构建时"
+                        + "把项目 Info.plist 写入最终 .app 才生效。"
+                        + "后台模式还需对应代码、"
                         + "entitlement 与权限说明；自定义文档类型还需"
                         + " UTExported/ImportedTypeDeclarations；"
                         + "URL scheme 还需处理打开 URL 的代码。",
                     "This edits four keys in the project Info.plist. "
-                        + "It takes effect only when the build backend "
-                        + "writes that file into the final .app "
-                        + "Info.plist. Background modes also need code, "
+                        + "It takes effect only when the build writes "
+                        + "that file into the final .app. "
+                        + "Background modes also need code, "
                         + "entitlements, and usage strings; custom "
                         + "document types need type declarations; URL "
                         + "schemes need handling code."

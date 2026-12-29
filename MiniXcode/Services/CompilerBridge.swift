@@ -431,7 +431,7 @@ public struct CompilerCapabilities: Equatable, Sendable {
         canCompileSwift: false,
         canLink: false,
         canSign: false,
-        detail: "尚未链入 Swift 编译器/链接器/签名内部库"
+        detail: "当前版本暂不支持本机编译、链接与签名"
     )
 }
 

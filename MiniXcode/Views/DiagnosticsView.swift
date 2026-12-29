@@ -510,10 +510,10 @@ private struct TestRunnerPane: View {
                     .buttonStyle(.borderedProminent)
                 }
                 Text(s.t(
-                    "本机编译运行测试要等编译器内部库接入；在此之前可导入"
-                        + " Xcode / Actions 的测试日志看真结果。",
-                    "Running tests on-device needs the compiler library; until then "
-                        + "import Xcode / Actions test logs for real results."
+                    "当前版本暂不支持在本机编译运行测试；在此之前可导入"
+                        + " Xcode / Actions 的测试日志查看真实结果。",
+                    "Running tests on-device is not supported in this version yet; "
+                        + "until then import Xcode / Actions test logs for real results."
                 ))
                     .font(.caption)
                     .foregroundStyle(.tertiary)
@@ -595,10 +595,10 @@ private struct PerformancePane: View {
             Text(s.t("当前读数（MiniXcode 自身）", "Current (MiniXcode itself)"))
         } footer: {
             Text(s.t(
-                "采样对象是 MiniXcode 自身进程（mach / getrusage 真读数）。"
-                    + "目标 App 的性能要等真机调试后端接入，这里不冒充。",
-                "Sampling MiniXcode's own process (real mach / getrusage readings). "
-                    + "Target-app performance needs the device debug backend."
+                "采样对象是 MiniXcode 自身进程（内存与 CPU 为实时读数）。"
+                    + "当前版本还不能采集目标 App 的性能数据。",
+                "Sampling MiniXcode's own process (live memory and CPU readings). "
+                    + "Target-app performance is not available in this version yet."
             ))
         }
     }
