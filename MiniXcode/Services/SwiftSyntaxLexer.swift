@@ -191,14 +191,23 @@ enum SwiftSyntaxLexer {
             if isIdentifierStart(unit) {
                 var end = index + 1
                 while end < count, isIdentifierContinue(units[end]) { end += 1 }
-                let word = String(decoding: units[index..<end], as: UTF16.self)
-                if keywords.contains(word) {
-                    append(index, end, keywordColor)
-                } else {
-                    let first = units[index]
-                    if first >= 0x41, first <= 0x5A {
-                        append(index, end, typeColor)
+                let first = units[index]
+                let length = end - index
+                let isUpper = first >= 0x41 && first <= 0x5A
+                // Only short identifiers can be keywords; skip String
+                // allocation for long names and ordinary type names.
+                if length <= (isUpper ? 5 : 15) {
+                    let word = String(
+                        decoding: units[index..<end], as: UTF16.self
+                    )
+                    if keywords.contains(word) {
+                        append(index, end, keywordColor)
+                        index = end
+                        continue
                     }
+                }
+                if isUpper {
+                    append(index, end, typeColor)
                 }
                 index = end
                 continue

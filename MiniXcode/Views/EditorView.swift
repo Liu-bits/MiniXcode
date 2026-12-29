@@ -3121,29 +3121,6 @@ private struct CodeTextView: UIViewRepresentable {
 // MARK: - Swift 语法高亮
 
 enum SwiftHighlighter {
-    private static let keywords: Set<String> = [
-        "associatedtype", "class", "deinit", "enum", "extension", "fileprivate",
-        "func", "import", "init", "inout", "internal", "let", "open", "operator",
-        "private", "precedencegroup", "protocol", "public", "rethrows", "static",
-        "struct", "subscript", "typealias", "var", "break", "case", "catch",
-        "continue", "default", "defer", "do", "else", "fallthrough", "for",
-        "guard", "if", "in", "repeat", "return", "switch", "throw", "where",
-        "while", "as", "Any", "false", "is", "nil", "self", "Self", "super",
-        "throws", "true", "try", "async", "await", "actor", "some", "any",
-        "weak", "unowned", "lazy", "final", "override", "required", "convenience",
-        "mutating", "nonmutating", "optional", "indirect", "isolated", "nonisolated",
-        // 其他常见语言的关键字（JS/TS/C/C++/Python 等）
-        "function", "const", "export", "from", "interface", "extends",
-        "implements", "new", "this", "null", "undefined", "typeof", "instanceof",
-        "void", "int", "float", "double", "char", "bool", "long", "short",
-        "unsigned", "signed", "sizeof", "template", "namespace", "using",
-        "virtual", "explicit", "inline", "constexpr", "auto", "def", "elif",
-        "lambda", "pass", "with", "yield", "global", "nonlocal", "None",
-        "True", "False", "not", "and", "or", "print", "package", "go",
-        "select", "chan", "range", "type", "match", "fn", "pub", "impl",
-        "trait", "use", "mod", "crate", "unsafe"
-    ]
-
     static func highlight(
         _ source: String,
         currentLine: Int?,
@@ -3236,33 +3213,6 @@ enum SwiftHighlighter {
         else { return nil }
         let size = min(range.length, length - range.location)
         return NSRange(location: range.location, length: size)
-    }
-
-    private static let typeRegex = try! NSRegularExpression(pattern: #"\b[A-Z][A-Za-z0-9_]*\b"#)
-    private static let numberRegex = try! NSRegularExpression(pattern: #"\b\d[\d_]*(?:\.\d+)?\b"#)
-    private static let atRegex = try! NSRegularExpression(pattern: #"@[A-Za-z_][A-Za-z0-9_]*"#)
-    private static let hashRegex = try! NSRegularExpression(pattern: #"#[A-Za-z_][A-Za-z0-9_]*"#)
-    private static let keywordRegex = try! NSRegularExpression(pattern: #"\b[A-Za-z_][A-Za-z0-9_]*\b"#)
-    private static let stringRegex = try! NSRegularExpression(pattern: #""(?:\\.|[^"\\\n])*""#)
-    private static let lineCommentRegex = try! NSRegularExpression(pattern: #"//[^\n]*"#)
-    private static let blockCommentRegex = try! NSRegularExpression(pattern: #"/\*[\s\S]*?\*/"#)
-
-    private static func apply(_ regex: NSRegularExpression, color: UIColor, to string: NSMutableAttributedString, range: NSRange) {
-        regex.enumerateMatches(in: string.string, range: range) { match, _, _ in
-            guard let match else { return }
-            string.addAttribute(.foregroundColor, value: color, range: match.range)
-        }
-    }
-
-    private static func applyKeywordPass(to string: NSMutableAttributedString, range: NSRange, color: UIColor) {
-        let source = string.string as NSString
-        keywordRegex.enumerateMatches(in: string.string, range: range) { match, _, _ in
-            guard let match else { return }
-            let word = source.substring(with: match.range)
-            if keywords.contains(word) {
-                string.addAttribute(.foregroundColor, value: color, range: match.range)
-            }
-        }
     }
 
     private static func rangeOfLine(_ line: Int, in source: String) -> NSRange {

@@ -402,6 +402,11 @@ struct WorkspaceView: View {
                     }
                 },
                 onProjects: { showProjects = true },
+                onPackageScheme: {
+                    packageSchemeTab = 1
+                    showPackageScheme = true
+                },
+                onDestination: { showDestination = true },
                 onSave: { store.saveSelected() },
                 onInspector: { showInspectorSheet = true },
                 onBuild: { showBuild = true },
@@ -444,9 +449,7 @@ struct WorkspaceView: View {
             store.importProjectZip(from: url)
             showProjects = true
         case "cer", "crt", "p12", "pfx", "mobileprovision":
-            if let message = store.importSigningMaterial(url: url) {
-                store.log(.success, message)
-            }
+            store.importSigningMaterial(url: url)
             showSlots = true
         default:
             store.log(.warning, "不支持打开 .\(ext.isEmpty ? "未知" : ext) 文件。")
@@ -1630,12 +1633,8 @@ struct WorkspaceView: View {
                 }
                 .accessibilityLabel("显示/隐藏导航器")
             }
-            if mode != .singleColumn {
-                runControls
-            } else {
-                // 竖屏单文件也保留最常用的运行/停止 + 调试入口。
-                runControls
-            }
+            // 竖屏单文件也保留最常用的运行/停止 + 调试入口。
+            runControls
 
             if mode == .threeColumn {
                 Button {
@@ -1929,6 +1928,8 @@ private struct WorkspaceMoreActionsView: View {
     var onCommandPalette: () -> Void
     var onConsole: () -> Void
     var onProjects: () -> Void
+    var onPackageScheme: () -> Void
+    var onDestination: () -> Void
     var onSave: () -> Void
     var onInspector: () -> Void
     var onBuild: () -> Void
@@ -1985,6 +1986,16 @@ private struct WorkspaceMoreActionsView: View {
                         Label("保存当前文件", systemImage: "square.and.arrow.down")
                     }
                     .disabled(store.selectedFile?.isDirty != true)
+                    Button {
+                        perform(onPackageScheme)
+                    } label: {
+                        Label("Scheme 与包依赖", systemImage: "slider.horizontal.3")
+                    }
+                    Button {
+                        perform(onDestination)
+                    } label: {
+                        Label("运行目标", systemImage: "iphone")
+                    }
                     if supportsMultipleScenes {
                         if let onNewWindow {
                             Button {
