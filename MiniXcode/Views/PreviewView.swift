@@ -360,20 +360,23 @@ struct PreviewNodeView: View {
                 }
             }
         }
-        // 预览不执行动作：按钮禁用，但保留真实外观。
-        switch style.buttonStyle {
-        case "borderedProminent":
-            Button { } label: { label }
-                .buttonStyle(.borderedProminent)
-        case "bordered":
-            Button { } label: { label }
-                .buttonStyle(.bordered)
-        case "plain":
-            Button { } label: { label }
-                .buttonStyle(.plain)
-        default:
-            Button { } label: { label }
+        // 预览不执行动作：不接受点击（保留真实外观，也不做死按钮）。
+        Group {
+            switch style.buttonStyle {
+            case "borderedProminent":
+                Button { } label: { label }
+                    .buttonStyle(.borderedProminent)
+            case "bordered":
+                Button { } label: { label }
+                    .buttonStyle(.bordered)
+            case "plain":
+                Button { } label: { label }
+                    .buttonStyle(.plain)
+            default:
+                Button { } label: { label }
+            }
         }
+        .allowsHitTesting(false)
     }
 
     @ViewBuilder

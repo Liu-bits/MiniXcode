@@ -2673,9 +2673,7 @@ final class WorkspaceStore: ObservableObject {
         let certificate = signingManager.slot(for: .certificate)
         let profile = signingManager.slot(for: .provisioningProfile)
         guard certificate.isInstalled, profile.isInstalled else {
-            if signingManager.loginState.isSignedIn {
-                signingManager.signOut()
-            }
+            signingManager.signOut()
             return
         }
         let teamID = profile.teamID ?? certificate.teamID
@@ -2690,9 +2688,15 @@ final class WorkspaceStore: ObservableObject {
         } else {
             isPaid = false
         }
-        signingManager.recordExternallyVerifiedSession(
-            email: email, teamID: teamID, isPaidDeveloper: isPaid
-        )
+        if Self.isSigningReady(
+            slots: signingManager.slots, isPaidDeveloper: isPaid
+        ) {
+            signingManager.recordExternallyVerifiedSession(
+                email: email, teamID: teamID, isPaidDeveloper: isPaid
+            )
+        } else {
+            signingManager.recordExpiredSession(email: email)
+        }
     }
 
     // MARK: GitHub 仓库导入（与 PocketCommit 打通）

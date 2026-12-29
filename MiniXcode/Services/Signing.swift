@@ -257,6 +257,12 @@ public final class SigningManager: ObservableObject {
         }
     }
 
+    /// 本地导入的材料已齐全但证书/描述文件过期：明确告诉用户要更新，
+    /// 不把过期材料显示成“已就绪”。
+    public func recordExpiredSession(email: String) {
+        loginState = .sessionExpired(email: email)
+    }
+
     public func signOut() {
         loginState = .signedOut
     }
