@@ -590,10 +590,13 @@ public enum MXCodeFormatter {
                 pendingSwitch: &pendingSwitch,
                 sawUnbalanced: &sawUnbalanced
             )
-            // 纯注释行（遮罩后为空）不更新续行/成员链上下文：
-            // 视图与 .modifier 之间夹一行注释，修饰符仍应
-            // 与视图齐平，而不是被当成表达式续行多缩一级。
-            if !maskedTrimmed.isEmpty {
+            // 纯注释行（遮罩后为空）结束续行状态，但不更新
+            // 成员链上下文：视图与 .modifier 之间夹一行注释，
+            // 修饰符仍应与视图齐平；而语句后的注释不应让
+            // 下一行继续按续行多缩一级。
+            if maskedTrimmed.isEmpty {
+                continuationPending = false
+            } else {
                 continuationPending = endsWithContinuation(
                     maskedTrimmed
                 )
@@ -1540,9 +1543,10 @@ public enum MXCodeFormatter {
                 continue
             }
             var content = trimmedTrailing(original)
-            // Markdown 行尾双空格是硬换行，保留恰好两个。
+            // Markdown 行尾双空格是硬换行，只保留恰好两个；
+            // 三个及以上空格按普通行尾空白去掉。
             if isMarkdown, !content.isEmpty,
-               original.hasSuffix("  ") {
+               original == content + "  " {
                 content += "  "
             }
             formatted.append(OutputLine(
