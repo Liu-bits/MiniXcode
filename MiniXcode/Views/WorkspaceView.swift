@@ -1030,11 +1030,14 @@ struct WorkspaceView: View {
 
     /// 大纲/面包屑跳转：在所在窗格内定位，不动另一窗格。
     private func jumpInPane(
-        to entry: OutlineEntry, side: EditorPaneSide
+        to entry: OutlineEntry, file: FileNode? = nil, side: EditorPaneSide
     ) {
-        let currentPath = outlineFileID.flatMap {
-            store.node(id: $0)?.relativePath
-        } ?? ""
+        let currentPath = file?.relativePath
+            ?? outlineFileID.flatMap { store.node(id: $0)?.relativePath }
+            ?? (side == .primary
+                ? store.selectedFile?.relativePath
+                : secondaryFile?.relativePath)
+            ?? ""
         let targetPath = FileOutline.jumpTargetPath(
             for: entry, fallback: currentPath
         )
