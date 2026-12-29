@@ -186,8 +186,8 @@ struct BuildView: View {
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
             .accessibilityHint(s.t(
-                "打开运行目标页：模拟器占位说明与真机目标说明",
-                "Open destination page: simulator placeholder and "
+                "打开运行目标页：模拟器说明与真机目标说明",
+                "Open destination page: simulator details and "
                     + "physical-device notes"
             ))
             Text(store.toolchainReady
@@ -509,8 +509,8 @@ struct BuildView: View {
                 emptyState(
                     icon: "shippingbox",
                     text: build.hasBuilt
-                        ? s.t("还没有 IPA 产物。上次构建未产出 IPA，原因看「日志」；后端未接入前不会生成假包。",
-                              "No IPA yet. The last build produced none; see Log for why. No fake package is generated before the backend lands.")
+                        ? s.t("还没有 IPA 产物。上次构建未产出 IPA，原因见「日志」。",
+                              "No IPA yet. The last build produced none; see the log for details.")
                         : s.t("还没有 IPA 产物。构建成功后 IPA 会出现在这里，可分享或导出到「文件」。",
                               "No IPA yet. After a successful build the IPA appears here for sharing or exporting to Files.")
                 )
@@ -644,12 +644,12 @@ struct BuildView: View {
                     icon: "archivebox",
                     text: build.hasBuilt
                         ? s.t("还没有归档。点 Archive 用 Archive 配置"
-                                + "（默认 Release）构建并组装 .xcarchive；"
-                                + "后端未接入前不会生成假归档，原因看「日志」。",
+                                + "（默认 Release）构建并组装 .xcarchive，"
+                                + "原因见「日志」。",
                               "No archives yet. Tap Archive to build with "
                                 + "the Archive configuration (Release by "
-                                + "default) into an .xcarchive. No fake "
-                                + "archive before the backend lands; see Log.")
+                                + "default) into an .xcarchive; see the "
+                                + "log for details.")
                         : s.t("还没有归档。Archive 成功后 .xcarchive 会出现"
                                 + "在这里，可导出 IPA、ZIP 或 "
                                 + "ExportOptions.plist。",

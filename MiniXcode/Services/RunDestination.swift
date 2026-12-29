@@ -96,17 +96,15 @@ public enum RunDestinationKind: String, CaseIterable, Equatable, Sendable {
     public func statusText(chinese: Bool) -> String {
         switch self {
         case .myIPhone, .myIPad:
-            return chinese
-                ? "真机构建目标（标签，非已配对设备）"
-                : "Physical-device build target (a label, not a paired device)"
+            return chinese ? "真机构建目标" : "Physical-device build target"
         case .simulator:
             return chinese
-                ? "暂不支持，点开看原因与替代路径"
-                : "Not supported yet; tap for why and alternatives"
+                ? "当前版本暂不支持"
+                : "Not supported in this version"
         case .unknown:
             return chinese
-                ? "认不出这个目标，请改选真机目标"
-                : "Unrecognized destination; pick a physical-device target"
+                ? "无法识别的目标，请改选真机目标"
+                : "Unrecognized destination; choose a physical-device target"
         }
     }
 }
@@ -236,44 +234,38 @@ public enum RunDestinationGuide {
     public static let simulatorSections: [DestinationExplanation] = [
         DestinationExplanation(
             id: "simulator-unavailable",
-            titleZH: "模拟器暂不支持（先放着）",
-            titleEN: "Simulator not supported yet",
-            bodyZH: "这里不会假装能跑：MiniXcode 本身是 iOS App，"
-                + "沙盒里没有 macOS 上的 CoreSimulator 服务，"
-                + "起不了模拟器进程，也装不进模拟器运行时。",
-            bodyEN: "No pretending here: MiniXcode is an iOS app, and "
-                + "the sandbox has no CoreSimulator service like macOS, "
-                + "so it cannot boot a simulator or install its runtime.",
+            titleZH: "模拟器暂不可用",
+            titleEN: "Simulator is not available yet",
+            bodyZH: "MiniXcode 运行在 iOS 沙盒中，没有 macOS 的 "
+                + "CoreSimulator 服务，无法启动模拟器或安装模拟器运行时。",
+            bodyEN: "MiniXcode runs in the iOS sandbox and has no "
+                + "CoreSimulator service like macOS, so it cannot "
+                + "start a simulator or install a simulator runtime.",
             systemImage: "iphone.slash"
         ),
         DestinationExplanation(
             id: "simulator-sdk",
             titleZH: "本机只有真机 SDK",
             titleEN: "Only the device SDK is extracted",
-            bodyZH: "导入 Xcode 安装包时只提取 iPhoneOS.sdk"
-                + "（真机 SDK）；iPhoneSimulator.sdk 与模拟器运行时"
-                + "体积大、只计数不落盘。模拟器包还是另一套切片"
-                + "（arm64-apple-ios…-simulator），与真机包互不通用，"
-                + "拿真机参数编的包进不了模拟器。",
-            bodyEN: "Importing Xcode only extracts iPhoneOS.sdk (device). "
-                + "The simulator SDK and runtime are counted, not stored. "
-                + "Simulator builds are a different slice "
-                + "(arm64-apple-ios…-simulator); device builds cannot "
-                + "run in a simulator and vice versa.",
+            bodyZH: "工具链只提取 iPhoneOS.sdk（真机 SDK），"
+                + "不含 iPhoneSimulator.sdk 与模拟器运行时。"
+                + "模拟器包使用不同的架构切片，与真机包不通用。",
+            bodyEN: "The toolchain includes only iPhoneOS.sdk (device). "
+                + "It has no iPhoneSimulator.sdk or simulator runtime. "
+                + "Simulator builds use a different architecture slice "
+                + "and do not run from a device build.",
             systemImage: "shippingbox"
         ),
         DestinationExplanation(
             id: "simulator-alternatives",
-            titleZH: "现在能用什么替代",
+            titleZH: "可用替代方式",
             titleEN: "What to use instead",
-            bodyZH: "看界面：编辑器里的 SwiftUI 预览（本地解释渲染"
-                + "子集，非编译运行、非模拟器）。真运行：选真机目标"
-                + "构建 IPA 后用侧载工具安装到自己的 iPhone/iPad。"
-                + "要真模拟器只能去 Mac 上的 Xcode 或云端 CI。",
-            bodyEN: "For UI: SwiftUI preview in the editor (interpreted "
-                + "subset, not compiled, not a simulator). To really run: "
-                + "build for a physical-device destination and sideload "
-                + "the IPA. A real simulator needs Xcode on a Mac or CI.",
+            bodyZH: "界面预览可使用编辑器中的 SwiftUI 预览。"
+                + "运行 App：选择真机目标构建 IPA，"
+                + "再用侧载工具安装到自己的 iPhone 或 iPad。",
+            bodyEN: "For UI previews, use SwiftUI preview in the editor. "
+                + "To run the app, build an IPA for a device target and "
+                + "sideload it to your iPhone or iPad.",
             systemImage: "arrow.triangle.branch"
         ),
     ]
@@ -282,48 +274,38 @@ public enum RunDestinationGuide {
     public static let physicalDeviceSections: [DestinationExplanation] = [
         DestinationExplanation(
             id: "device-label",
-            titleZH: "真机目标是构建标签，不是已配对设备",
-            titleEN: "A build label, not a paired device",
-            bodyZH: "「我的 iPhone / 我的 iPad」表示按真机切片构建"
-                + "（arm64 + iPhoneOS.sdk）。MiniXcode 检测不到、"
-                + "也配对不了任何真机，不会显示某台设备的型号、"
-                + "系统版本或连接状态——显示了就是编的。",
-            bodyEN: "\"My iPhone / My iPad\" means build the device slice "
-                + "(arm64 + iPhoneOS.sdk). MiniXcode cannot detect or "
-                + "pair any device, so it shows no model, OS version or "
-                + "connection state — that would be made up.",
+            titleZH: "真机目标是构建目标",
+            titleEN: "Physical-device build targets",
+            bodyZH: "「我的 iPhone / 我的 iPad」表示按真机架构（arm64）"
+                + "与 iPhoneOS.sdk 构建。",
+            bodyEN: "\"My iPhone / My iPad\" builds for the device "
+                + "architecture (arm64) with iPhoneOS.sdk.",
             systemImage: "iphone"
         ),
         DestinationExplanation(
             id: "device-iphone-ipad",
-            titleZH: "选 iPhone 还是 iPad，目前只影响记录",
-            titleEN: "iPhone vs iPad currently only affects records",
-            bodyZH: "两个标签的编译参数相同，.app 默认 iPhone+iPad "
-                + "通用（UIDeviceFamily [1, 2]，项目 Info.plist "
-                + "可覆盖）。选择会写进 Scheme 与构建日志，"
-                + "方便分清这包是给哪台设备准备的。",
-            bodyEN: "Both labels compile identically and the .app is "
-                + "universal by default (UIDeviceFamily [1, 2], "
-                + "overridable in Info.plist). The choice is recorded "
-                + "in the scheme and build log so you know which "
-                + "device the package was meant for.",
+            titleZH: "iPhone 与 iPad 目标",
+            titleEN: "iPhone and iPad targets",
+            bodyZH: "两个目标使用相同的编译参数，默认生成 iPhone 与 "
+                + "iPad 通用 App（UIDeviceFamily [1, 2]）；"
+                + "选择会记录到 Scheme 与构建日志。",
+            bodyEN: "Both targets use the same build settings and "
+                + "produce a universal iPhone and iPad app by default "
+                + "(UIDeviceFamily [1, 2]); the choice is recorded "
+                + "in the scheme and build log.",
             systemImage: "ipad.and.iphone"
         ),
         DestinationExplanation(
             id: "device-install",
-            titleZH: "产物是 IPA，靠侧载安装",
+            titleZH: "产物是 IPA，通过侧载安装",
             titleEN: "The product is an IPA, installed by sideloading",
-            bodyZH: "构建/Archive 的产物是 IPA（或 .xcarchive），"
-                + "MiniXcode 不能直接把它安装、启动或调试到真机"
-                + "（无真机/LLDB 后端，启动参数与环境变量也只登记）。"
-                + "已签名包用侧载工具装；未签名包需先再签名。"
-                + "免费 Apple ID 的签名有效期短，到期需重签。",
-            bodyEN: "Build/Archive produces an IPA (or .xcarchive). "
-                + "MiniXcode cannot install, launch or debug it on a "
-                + "device directly (no device/LLDB backend; launch "
-                + "arguments are recorded only). Sideload signed IPAs; "
-                + "re-sign unsigned ones first. Free Apple ID signing "
-                + "expires quickly and needs re-signing.",
+            bodyZH: "构建与 Archive 的产物为 IPA（或 .xcarchive）。"
+                + "请使用侧载工具安装到设备；未签名包需先签名，"
+                + "免费签名到期后需重新签名。",
+            bodyEN: "Build and Archive produce an IPA (or .xcarchive). "
+                + "Install it on a device with a sideloading tool. "
+                + "Re-sign unsigned packages, and renew free signing "
+                + "profiles when they expire.",
             systemImage: "square.and.arrow.down"
         ),
     ]
