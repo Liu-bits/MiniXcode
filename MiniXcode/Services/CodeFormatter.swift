@@ -127,7 +127,7 @@ public enum MXCodeFormatScope: Equatable {
 public enum MXCodeFormatter {
 
     private static let braceExtensions: Set<String> = [
-        "c", "h", "cpp", "cxx", "cc", "hpp", "m", "mm",
+        "c", "h", "cpp", "cxx", "cc", "hpp", "hh", "hxx", "m", "mm",
         "java", "kt", "kts", "js", "jsx", "ts", "tsx",
         "css", "scss", "go", "rs", "cs", "php",
     ]

@@ -346,6 +346,22 @@ public final class BuildCoordinator: ObservableObject {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
+    /// 项目含 C/C++ 文件时不能在本机编译，构建入口统一用这段用户文案。
+    public static let cFamilyBuildUnsupportedMessage =
+        "这个项目包含 C/C++ 文件：当前版本可以在设备上编辑，"
+        + "但不支持在本机编译 C/C++。要生成 IPA，请在 Mac 上用 Xcode 构建。"
+
+    /// 项目里是否有 C/C++ 源文件或头文件（.c/.cpp/.cc/.h/.hpp 等）。
+    public static func containsCFamilySources(
+        in project: MiniXcodeProject
+    ) -> Bool {
+        project.files.contains {
+            MXSourceLanguage.isCFamily(
+                fileExtension: ($0.relativePath as NSString).pathExtension
+            )
+        }
+    }
+
     public func refreshArchives() {
         archives = ProductArchiveExporter.scanArchives(in: archivesRoot)
     }
@@ -382,6 +398,23 @@ public final class BuildCoordinator: ObservableObject {
             message: "\(input.purpose.displayName(chinese: true)) "
                 + "\(input.project.name)（\(input.project.bundleIdentifier)）"
         )
+        if Self.containsCFamilySources(in: input.project) {
+            let message = Self.cFamilyBuildUnsupportedMessage
+            appendLog(stage: "准备", level: .warning, message: message)
+            record.succeeded = false
+            record.failureMessage = message
+            pipelineState = .failed(message: message)
+            record.finishedAt = Date()
+            record.diagnostics = diagnostics
+            record.logEntries = logEntries
+            lastRecord = record
+            persist(record)
+            refreshArtifacts()
+            refreshArchives()
+            isBuilding = false
+            buildTask = nil
+            return
+        }
         appendLog(stage: "准备", message: "编译器：\(backendName)；\(capabilities.detail)")
         if let scheme = input.scheme {
             let configuration = input.purpose.configuration(in: scheme)

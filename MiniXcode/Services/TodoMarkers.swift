@@ -279,7 +279,7 @@ enum TodoMarkers {
             }
             let slashExtensions: Set<String> = [
                 "swift", "m", "mm", "h", "hh", "c", "cc", "cpp", "cxx",
-                "hpp", "js", "jsx", "ts", "tsx", "java", "kt", "kts",
+                "hpp", "hxx", "js", "jsx", "ts", "tsx", "java", "kt", "kts",
                 "scala", "go", "rs", "css", "scss", "less", "cs", "dart",
                 "groovy", "zig", "metal", "strings", "php",
             ]
