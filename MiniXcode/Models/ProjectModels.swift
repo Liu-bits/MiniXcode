@@ -2096,18 +2096,27 @@ final class WorkspaceStore: ObservableObject {
     var toolchainReady: Bool { readiness.canCompile }
 
     /// 签名材料组装成流水线要的 SigningIdentity。
-    /// SigningManager 只登记元数据（无描述文件实体），所以
-    /// provisioningProfileURL 为 nil；证书/描述文件没齐或没团队 ID
-    /// 时返回 nil，由构建页的「允许未签名」决定是否继续。
+    /// 证书/描述文件没齐或没团队 ID 时返回 nil，由构建页的
+    /// 「允许未签名」决定是否继续；描述文件实体在沙盒里时一并传入。
     var signingIdentity: SigningIdentity? {
         guard signingReady else { return nil }
         let certificate = signingManager.slot(for: .certificate)
         let profile = signingManager.slot(for: .provisioningProfile)
         guard let teamID = profile.teamID ?? certificate.teamID,
               !teamID.isEmpty else { return nil }
+        // 描述文件导入时已复制进沙盒 Signing/；存在就把实体路径交给
+        // 打包步骤嵌入 embedded.mobileprovision。
+        var profileURL: URL?
+        if let fileName = profile.fileName, !fileName.isEmpty {
+            let candidate = signingFilesDirectory
+                .appendingPathComponent(fileName)
+            if FileManager.default.fileExists(atPath: candidate.path) {
+                profileURL = candidate
+            }
+        }
         return SigningIdentity(
             teamIdentifier: teamID,
-            provisioningProfileURL: nil,
+            provisioningProfileURL: profileURL,
             certificateLabel: certificate.displayName.isEmpty
                 ? nil : certificate.displayName
         )
