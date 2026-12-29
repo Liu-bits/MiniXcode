@@ -641,12 +641,12 @@ private struct SchemeConfigPane: View {
                     }
                 }
                 .onDelete { offsets in
-                    draft.launchArguments.remove(
+                    self.self.draft?.launchArguments.remove(
                         atOffsets: offsets
                     )
                 }
                 Button {
-                    draft?.launchArguments.append(
+                    self.draft?.launchArguments.append(
                         SchemeLaunchArgument(value: "")
                     )
                 } label: {
@@ -694,10 +694,10 @@ private struct SchemeConfigPane: View {
                     }
                 }
                 .onDelete { offsets in
-                    draft?.environmentVariables.remove(atOffsets: offsets)
+                    self.draft?.environmentVariables.remove(atOffsets: offsets)
                 }
                 Button {
-                    draft?.environmentVariables.append(
+                    self.draft?.environmentVariables.append(
                         SchemeEnvironmentVariable(name: "", value: "")
                     )
                 } label: {
