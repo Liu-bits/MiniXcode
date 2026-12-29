@@ -173,7 +173,7 @@ private struct PackageDependenciesPane: View {
                 }
                 .buttonStyle(.plain)
                 .mxAccessibilitySelected(
-                    dependency.id == store.selectedScheme?.id
+                    false
                 )
             }
             .onDelete { offsets in
@@ -512,10 +512,10 @@ private struct SchemeConfigPane: View {
                     store.selectScheme(id: scheme.id)
                 } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: dependency.id == store.selectedScheme?.id
+                        Image(systemName: scheme.id == store.selectedScheme?.id
                             ? "checkmark.circle.fill" : "circle")
                             .foregroundStyle(
-                                dependency.id == store.selectedScheme?.id
+                                scheme.id == store.selectedScheme?.id
                                     ? MXTheme.accent : Color.secondary
                             )
                         VStack(alignment: .leading, spacing: 2) {
