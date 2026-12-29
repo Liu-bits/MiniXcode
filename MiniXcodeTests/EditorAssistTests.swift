@@ -80,7 +80,7 @@ final class EditorAssistTests: XCTestCase {
     }
 
     func testBracketNotAdjacentReturnsNil() {
-        let text = "let value = Array<Int>()"
+        let text = "let value = Array<Int> ()"
         // 尖括号不算括号对（泛型与比较运算符无法区分）。
         XCTAssertNil(EditorAssist.bracketMatch(
             in: text, cursorOffset: cursor(after: ">", in: text)

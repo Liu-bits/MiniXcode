@@ -643,6 +643,9 @@ public enum MXCodeFormatter {
         continuationPending: Bool
     ) -> Int {
         let depth = stack.count
+        // 纯注释行（遮罩后为空）只按当前括号深度缩进：不跟随上一行
+        // 的续行（如 `let s =` 后的注释不应多缩一级）。
+        if maskedTrimmed.isEmpty { return depth }
         // 行首连续闭括号：}) / ] / } else { 逐个退级。
         var leadingClosers = 0
         for character in maskedTrimmed {
