@@ -160,7 +160,7 @@ public enum VisionOSTemplateFactory {
                     + " 编译时不取。给现有项目添加后，还须把"
                     + " VisionOSImmersiveScene() 手动加进"
                     + " @main App 的 body，沉浸空间才存在。",
-                "MiniXcode 只能构建 iOS 版 IPA：槽位没有"
+                "MiniXcode 只能构建 iOS 版 IPA：本机没有"
                     + " XROS.sdk、不能编 visionOS 切片，也"
                     + "不能在本机运行/调试 visionOS 版，IPA"
                     + " 里不含 visionOS 版。visionOS 版须在"

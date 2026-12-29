@@ -14,7 +14,7 @@ public enum BuildLogLevel: String, Codable, Equatable, Sendable {
 public struct BuildLogEntry: Identifiable, Codable, Equatable, Sendable {
     public var id: UUID
     public var date: Date
-    /// 阶段名，如「校验槽位」「编译中」「打包 IPA」。
+    /// 阶段名，如「校验工具链」「编译中」「打包 IPA」。
     public var stage: String
     public var level: BuildLogLevel
     public var message: String
@@ -907,7 +907,7 @@ public final class BuildCoordinator: ObservableObject {
                     + "（visionOS 分支在 iOS 编译时不取，"
                     + "沉浸空间整文件为空），开启说明不进"
                     + " .app；本次 IPA 只有 iOS 版、不含"
-                    + " visionOS 版（槽位没有 XROS.sdk），"
+                    + " visionOS 版（本机没有 XROS.sdk），"
                     + "visionOS 版须在 Mac 上用 Xcode 添加"
                     + " Apple Vision 目的地构建签名，"
                     + "Designed for iPad 兼容模式不算适配"
@@ -917,7 +917,7 @@ public final class BuildCoordinator: ObservableObject {
             kind: .swiftData, in: project.files
         ) {
             var note = "SwiftData：模型源码已参与 iOS 编译"
-                + "（@Model 是宏，须槽位 Swift 工具链带"
+                + "（@Model 是宏，须本机 Swift 工具链带"
                 + " SwiftData 宏插件），接线说明不进"
                 + " .app；本机存储、未开 CloudKit 同步"
             if !DataStoreTemplateFactory.version(
@@ -967,7 +967,7 @@ public final class BuildCoordinator: ObservableObject {
                         + "未参与主 App 构建（电视 App 是独立"
                         + "平台 target，须用 AppleTVOS SDK "
                         + "单独编译签名成 tvOS 构建，本来就"
-                        + "不嵌进 iOS IPA；槽位只有 "
+                        + "不嵌进 iOS IPA；本机只有 "
                         + "iPhoneOS.sdk，本次 IPA 不含该 "
                         + "tvOS App、不能装到 Apple TV，"
                         + "也不能在本机运行/调试电视版）"

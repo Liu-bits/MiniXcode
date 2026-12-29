@@ -276,7 +276,7 @@ public enum DataStoreTemplateFactory {
                     + " .modelContainer(for: Item.self)"
                     + " 并把最低系统抬到 17.0（Info.plist"
                     + " 表单），不自动改你的入口。",
-                "@Model 是宏：编译须槽位 Swift 工具链带"
+                "@Model 是宏：编译须本机 Swift 工具链带"
                     + " SwiftData 宏插件，缺插件时编译"
                     + "日志会报宏展开失败。",
                 "模板只做本机存储，未开 CloudKit 同步："

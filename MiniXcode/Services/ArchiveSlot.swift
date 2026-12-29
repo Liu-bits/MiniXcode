@@ -321,14 +321,14 @@ public struct ArchiveSlotReadiness: Equatable, Sendable {
     public var canSign: Bool { canCompile && missingForSigning.isEmpty }
 
     public var summary: String {
-        if canSign { return "槽位齐全，可以编译并签名打包" }
+        if canSign { return "工具链与签名齐全，可以编译并签名打包" }
         if canCompile {
             let missing = missingForSigning.map(\.displayName).joined(separator: "、")
             return "可以编译，但还不能签名：缺 \(missing)"
         }
         if !busyKinds.isEmpty {
             let busy = busyKinds.map(\.displayName).joined(separator: "、")
-            return "槽位处理中：\(busy)"
+            return "工具链处理中：\(busy)"
         }
         let missing = missingForCompile.map(\.displayName).joined(separator: "、")
         return "还不能编译：缺 \(missing)"

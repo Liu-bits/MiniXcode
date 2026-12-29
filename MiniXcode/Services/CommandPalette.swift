@@ -646,7 +646,7 @@ public enum MXCommandRegistry {
             keywords: ["zip", "import", "daoru", "导入", "解压"],
             systemImage: "tray.and.arrow.down",
             requirements: [.workspace]),
-        cmd(.openSlots, "工具链槽位", "Toolchain Slots",
+        cmd(.openSlots, "工具链与签名", "Toolchain & Signing",
             detailZH: "导入 Xcode 安装包、提取 SDK、签名材料",
             detailEN: "Import Xcode archive, extract SDK, signing material",
             category: .workspace,

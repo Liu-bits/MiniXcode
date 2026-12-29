@@ -162,7 +162,7 @@ public struct RunDestination: Equatable, Sendable {
         case .simulator:
             return chinese
                 ? "模拟器目标暂不支持：MiniXcode 在 iOS 沙盒里没有"
-                    + " CoreSimulator 服务，槽位也只有真机 iPhoneOS.sdk，"
+                    + " CoreSimulator 服务，本机也只有真机 iPhoneOS.sdk，"
                     + "编不出能在模拟器跑的包。请改选「我的 iPhone / "
                     + "我的 iPad」真机目标构建 IPA 后侧载，或用 SwiftUI "
                     + "预览看界面（本地解释渲染，非模拟器）。"
@@ -248,7 +248,7 @@ public enum RunDestinationGuide {
         ),
         DestinationExplanation(
             id: "simulator-sdk",
-            titleZH: "槽位只有真机 SDK",
+            titleZH: "本机只有真机 SDK",
             titleEN: "Only the device SDK is extracted",
             bodyZH: "导入 Xcode 安装包时只提取 iPhoneOS.sdk"
                 + "（真机 SDK）；iPhoneSimulator.sdk 与模拟器运行时"

@@ -276,17 +276,28 @@ enum EditorAssist {
         var displayLength: Int
         /// 被藏源码行 → 藏它的可见头行（跳转落进折叠区时钳到头行尾）。
         var hiddenLineHeads: [Int: Int]
+        /// 源码总行数；无折叠（identity）时不用建行表也能回答行号。
+        var lineCount: Int
 
-        var displayLineCount: Int { visibleSourceLines.count }
+        var displayLineCount: Int {
+            isIdentity ? max(1, lineCount) : visibleSourceLines.count
+        }
         var isIdentity: Bool { hiddenLineHeads.isEmpty }
 
         func sourceLine(forDisplayLine displayLine: Int) -> Int {
+            if isIdentity {
+                return min(max(1, displayLine), max(1, lineCount))
+            }
             let index = min(max(1, displayLine), displayLineCount) - 1
             return visibleSourceLines[index]
         }
 
         func displayLine(forSourceLine sourceLine: Int) -> Int? {
             guard hiddenLineHeads[sourceLine] == nil else { return nil }
+            if isIdentity {
+                return sourceLine >= 1 && sourceLine <= max(1, lineCount)
+                    ? sourceLine : nil
+            }
             // visibleSourceLines 升序，二分查找。
             var low = 0
             var high = visibleSourceLines.count - 1
@@ -310,6 +321,9 @@ enum EditorAssist {
         /// 落在下一行行首映射到源码下一可见行行首（两者相差被藏行，
         /// 选区跨折叠区删除时会连被藏代码一起删，与 Xcode 一致）。
         func sourceOffset(forDisplayOffset offset: Int) -> Int {
+            if isIdentity {
+                return min(max(0, offset), sourceLength)
+            }
             let clamped = min(max(0, offset), displayLength)
             let displayLine = lineNumber(
                 forOffset: clamped, lineStarts: displayLineStarts
@@ -322,6 +336,9 @@ enum EditorAssist {
 
         /// 源码偏移 → 显示偏移；落在被藏行返回 nil。
         func displayOffset(forSourceOffset offset: Int) -> Int? {
+            if isIdentity {
+                return min(max(0, offset), sourceLength)
+            }
             let clamped = min(max(0, offset), sourceLength)
             let sourceLine = lineNumber(
                 forOffset: clamped, lineStarts: sourceLineStarts
@@ -336,6 +353,9 @@ enum EditorAssist {
         /// 源码偏移 → 显示偏移，被藏时钳到藏它的头行行尾
         /// （选区请求来不及展开折叠时的兜底，不把光标放进看不见处）。
         func nearestDisplayOffset(forSourceOffset offset: Int) -> Int {
+            if isIdentity {
+                return min(max(0, offset), sourceLength)
+            }
             if let display = displayOffset(forSourceOffset: offset) {
                 return display
             }
@@ -388,6 +408,23 @@ enum EditorAssist {
     ) -> FoldProjection {
         let allRegions = regions ?? foldRegions(in: text)
         let effective = prunedCollapsed(collapsed, regions: allRegions)
+        let nsLength = (text as NSString).length
+        if effective.isEmpty {
+            // 无折叠：显示文本就是源码。不重建行表/逐行拼字符串，
+            // 大文件每敲一个字都省掉一次整文件 O(n) 拼接。
+            var lines = 1
+            for unit in text.utf16 where unit == 0x0A { lines += 1 }
+            return FoldProjection(
+                displayText: text,
+                visibleSourceLines: Array(1...max(1, lines)),
+                sourceLineStarts: [],
+                displayLineStarts: [],
+                sourceLength: nsLength,
+                displayLength: nsLength,
+                hiddenLineHeads: [:],
+                lineCount: lines
+            )
+        }
         let starts = lineStarts(of: text)
         let visible = visibleLines(
             lineCount: starts.count, regions: allRegions,
@@ -432,7 +469,8 @@ enum EditorAssist {
             displayLineStarts: displayStarts,
             sourceLength: ns.length,
             displayLength: displayLength,
-            hiddenLineHeads: hiddenHeads
+            hiddenLineHeads: hiddenHeads,
+            lineCount: starts.count
         )
     }
 

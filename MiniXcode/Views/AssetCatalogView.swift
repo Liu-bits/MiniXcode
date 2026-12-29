@@ -206,7 +206,7 @@ struct AssetCatalogView: View {
             }
             return "浅色 \(light) · 深色跟随浅色"
         case .appIcon, .imageSet:
-            return "\(set.filledSlotCount)/\(set.imageSlots.count) 个槽位已设置图片"
+            return "\(set.filledSlotCount)/\(set.imageSlots.count) 个图片位已设置"
         }
     }
 
@@ -319,7 +319,7 @@ struct AssetCatalogView: View {
                     .lineLimit(1)
             }
         }
-        Text("图片二进制暂不能存进项目（文件模型是文本），槽位表与 "
+        Text("图片二进制暂不能存进项目（文件模型是文本），图片位与 "
             + "Contents.json 已真管理；导入 PNG 的入口接二进制存储后补上。")
             .font(.caption)
             .foregroundStyle(.secondary)

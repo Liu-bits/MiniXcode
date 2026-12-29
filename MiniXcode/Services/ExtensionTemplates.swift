@@ -541,7 +541,7 @@ public enum ExtensionTemplateFactory {
                     + "\(watchMinimumOSVersion(fromHostMinimumOSVersion: minimumOSVersion))"
                     + "，与宿主 iOS 版本号不是同一套数字。",
                 "MiniXcode 编译后端目前是单 target 且只有 iOS"
-                    + " SDK 槽位：手表文件不会编进主 App，也还"
+                    + " SDK：手表文件不会编进主 App，也还"
                     + "不会用 watchOS SDK 编成 .app 嵌进宿主的"
                     + " Watch/ 并单独签名，本次 IPA 不含手表"
                     + " App，也不能在 iPhone 上运行它；在 Xcode"
@@ -591,7 +591,7 @@ public enum ExtensionTemplateFactory {
                     + "\(tvMinimumOSVersion(fromHostMinimumOSVersion: minimumOSVersion))"
                     + "（tvOS 与 iOS 同年同号，不像 watchOS"
                     + "要换算）。",
-                "MiniXcode 编译后端目前是单 target 且槽位只有"
+                "MiniXcode 编译后端目前是单 target 且本机只有"
                     + " iPhoneOS.sdk：电视文件不会编进主 App，"
                     + "也还不会用 AppleTVOS.sdk 编 tvOS 版，"
                     + "本次 IPA 不含 tvOS App、不能装到"

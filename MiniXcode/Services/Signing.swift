@@ -40,7 +40,9 @@ public enum AppleIDLoginState: Equatable {
         case .awaitingRealService(let email):
             return "\(email)：当前版本不支持在线登录，请导入证书和描述文件"
         case .signedIn(let email, _, let isPaid):
-            return isPaid ? "\(email)（付费开发者）" : "\(email)（免费 Apple ID）"
+            return isPaid
+                ? "\(email) · 签名材料已就绪（付费开发者有效期）"
+                : "\(email) · 签名材料已就绪（免费 Apple ID 有效期）"
         case .sessionExpired(let email): return "\(email) 登录已过期"
         case .failed(let message): return "登录失败：\(message)"
         }
@@ -203,9 +205,9 @@ public final class SigningManager: ObservableObject {
 
     public let isRealAppleServiceConnected = false
     public var serviceNotice: String {
-        "当前版本不支持在线 Apple ID 登录或自动申请证书。"
-            + "导入证书（.cer/.crt/.p12）和描述文件（.mobileprovision）后，"
-            + "这里会显示签名状态与到期提醒；不会保存你的密码。"
+        "当前可用的签名链路是材料导入：导入证书（.cer/.crt/.p12）和描述文件"
+            + "（.mobileprovision）后，本机会解析名称、Team ID、Bundle ID 与到期时间，"
+            + "并复制到 App 沙盒供签名使用；不需要也不会保存 Apple ID 密码。"
     }
 
     public init(
@@ -344,7 +346,7 @@ public final class SigningManager: ObservableObject {
                 earliestExpiry: nil,
                 daysRemaining: nil,
                 nextReminderDate: nil,
-                message: "还没有安装证书/描述文件，签名续签无从谈起。"
+                message: "还没有导入证书和描述文件。"
             )
         }
 
@@ -368,7 +370,7 @@ public final class SigningManager: ObservableObject {
                 earliestExpiry: earliest,
                 daysRemaining: days,
                 nextReminderDate: nil,
-                message: "签名已过期，App 会打不开，需要重新签名（真服务未接入，需手动处理）。"
+                message: "签名已过期，App 会打不开。请导入新的证书和描述文件后重新签名。"
             )
         }
         if days <= 1 {

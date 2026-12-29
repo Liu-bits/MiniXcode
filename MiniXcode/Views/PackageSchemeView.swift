@@ -600,7 +600,7 @@ private struct SchemeConfigPane: View {
                 Text(s.t(
                     "真机目标是构建标签、非已配对设备，产物靠 IPA "
                         + "侧载安装；模拟器暂不支持（沙盒无 "
-                        + "CoreSimulator、槽位只有真机 SDK），"
+                        + "CoreSimulator、本机只有真机 SDK），"
                         + "原因与替代路径见工具栏目标菜单的"
                         + "「模拟器（暂不支持）…」。Archive 用上面的 "
                         + "Archive 配置构建并组装 .xcarchive，"

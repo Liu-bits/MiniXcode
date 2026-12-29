@@ -29,6 +29,8 @@ struct WorkspaceView: View {
 
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var showConsole = true
+    /// 竖屏单文件首次进入时自动收起底部控制台，把空间留给编辑器。
+    @State private var consoleAutoHidden = false
     @State private var showSlots = false
     @State private var showBuild = false
     /// 运行目标页（模拟器占位 + 真机目标说明）。
@@ -61,6 +63,7 @@ struct WorkspaceView: View {
     /// 副窗格待执行的跳转（大纲/定义），与主窗格的
     /// store.pendingDefinitionJump 分开，互不误触发。
     @State private var secondaryJump: DefinitionJumpRequest?
+    @State private var showMoreActions = false
     @State private var showProjectSearch = false
     @State private var projectSearchTab = 0
     /// 全项目 Lint 结果页 + 最新报告（修复/重查后同步）。
@@ -120,16 +123,27 @@ struct WorkspaceView: View {
                     singleColumnLayout
                 }
             }
-            .onAppear { currentLayoutMode = mode }
+            .onAppear {
+                currentLayoutMode = mode
+                if mode == .singleColumn, !consoleAutoHidden {
+                    consoleAutoHidden = true
+                    showConsole = false
+                }
+            }
             .onChange(of: mode) { newMode in
                 currentLayoutMode = newMode
+                if newMode == .singleColumn, !consoleAutoHidden {
+                    consoleAutoHidden = true
+                    showConsole = false
+                }
             }
         }
         .tint(MXTheme.accent)
         .onAppear {
             // 首次打开（或引导大改版后）自动弹引导；
             // 看完/跳过/直达都会记完成版本，只自动弹一次。
-            if settings.needsOnboarding, !showOnboarding {
+            if settings.needsOnboarding, !showOnboarding,
+               !showSlots, !showProjects {
                 showOnboarding = true
             }
         }
@@ -354,6 +368,10 @@ struct WorkspaceView: View {
                         DispatchQueue.main.async {
                             showDestination = true
                         }
+                    },
+                    onOpenSlots: {
+                        showInspectorSheet = false
+                        DispatchQueue.main.async { showSlots = true }
                     }
                 )
                     .navigationTitle("检查器")
@@ -365,6 +383,73 @@ struct WorkspaceView: View {
                     }
             }
             .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showMoreActions) {
+            WorkspaceMoreActionsView(
+                store: store,
+                isSingleColumn: currentLayoutMode == .singleColumn,
+                isThreeColumn: currentLayoutMode == .threeColumn,
+                supportsMultipleScenes: supportsMultipleScenes,
+                onRun: {
+                    showConsole = true
+                    store.run()
+                },
+                onStop: { store.stop() },
+                onCommandPalette: { openCommandPalette(mode: .commands) },
+                onConsole: {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showConsole.toggle()
+                    }
+                },
+                onProjects: { showProjects = true },
+                onSave: { store.saveSelected() },
+                onInspector: { showInspectorSheet = true },
+                onBuild: { showBuild = true },
+                onDiagnostics: {
+                    diagnosticsTab = 0
+                    showDiagnostics = true
+                },
+                onGit: { showGit = true },
+                onSlots: { showSlots = true },
+                onNewWindow: supportsMultipleScenes
+                    ? { openWindow(id: MiniXcodeSceneID.workspace) } : nil,
+                onOpenFileWindow: supportsMultipleScenes
+                    ? store.selectedFile.flatMap { file -> (() -> Void)? in
+                        file.isFolder ? nil : { openWindow(value: file.relativePath) }
+                    }
+                    : nil,
+                onHelp: {
+                    helpInitialTopicID = nil
+                    showHelp = true
+                },
+                onSettings: { showSettings = true }
+            )
+            .presentationDetents([.medium, .large])
+        }
+        .onOpenURL { url in
+            handleIncomingURL(url)
+        }
+    }
+
+    /// 从「文件」App 或分享面板用 MiniXcode 打开文件：
+    /// .aea/.xip 直接解析并自动提取，证书/描述文件走签名导入，
+    /// .zip 走项目导入；不认识的类型明确报错，不静默吞掉。
+    private func handleIncomingURL(_ url: URL) {
+        let ext = url.pathExtension.lowercased()
+        switch ext {
+        case "aea", "xip":
+            store.importArchive(url: url)
+            showSlots = true
+        case "zip":
+            store.importProjectZip(from: url)
+            showProjects = true
+        case "cer", "crt", "p12", "pfx", "mobileprovision":
+            if let message = store.importSigningMaterial(url: url) {
+                store.log(.success, message)
+            }
+            showSlots = true
+        default:
+            store.log(.warning, "不支持打开 .\(ext.isEmpty ? "未知" : ext) 文件。")
         }
     }
 
@@ -415,7 +500,8 @@ struct WorkspaceView: View {
                     packageSchemeTab = tab
                     showPackageScheme = true
                 },
-                onOpenDestination: { showDestination = true }
+                onOpenDestination: { showDestination = true },
+                onOpenSlots: { showSlots = true }
             )
                 .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
         }
@@ -942,6 +1028,7 @@ struct WorkspaceView: View {
             || showThemeEditor
             || showHelp || showOnboarding
             || showProjectSearch || showOutline || showInspectorSheet
+            || showMoreActions
             || showCommandPalette || showQuickOpen
             || showFileTemplates || showLintProject
     }
@@ -1545,6 +1632,9 @@ struct WorkspaceView: View {
             }
             if mode != .singleColumn {
                 runControls
+            } else {
+                // 竖屏单文件也保留最常用的运行/停止 + 调试入口。
+                runControls
             }
 
             if mode == .threeColumn {
@@ -1624,117 +1714,15 @@ struct WorkspaceView: View {
                 .accessibilityLabel("命令面板（快速打开文件、快捷键总览）")
             }
 
-            Menu {
-                Section("工作区") {
-                    if mode == .singleColumn {
-                        Button {
-                            showConsole = true
-                            store.run()
-                        } label: {
-                            Label("运行", systemImage: "play.fill")
-                        }
-                        .disabled(store.buildState.isActive)
-                        Button {
-                            store.stop()
-                        } label: {
-                            Label("停止", systemImage: "stop.fill")
-                        }
-                        .disabled(!store.buildState.isActive)
-                        Button {
-                            openCommandPalette(mode: .commands)
-                        } label: {
-                            Label("命令面板", systemImage: "command")
-                        }
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                showConsole.toggle()
-                            }
-                        } label: {
-                            Label("显示/隐藏控制台", systemImage: "terminal")
-                        }
-                        Divider()
-                    }
-                    Button {
-                        showProjects = true
-                    } label: {
-                        Label("项目管理", systemImage: "folder")
-                    }
-                    Button {
-                        store.saveSelected()
-                    } label: {
-                        Label("保存当前文件", systemImage: "square.and.arrow.down")
-                    }
-                    .disabled(store.selectedFile?.isDirty != true)
-                    if mode != .threeColumn {
-                        Button {
-                            showInspectorSheet = true
-                        } label: {
-                            Label("检查器", systemImage: "sidebar.right")
-                        }
-                    }
-                    Button {
-                        showDiagnostics = true
-                    } label: {
-                        Label(
-                            (store.testRunner.lastRecord?.summary.failedCount ?? 0) > 0
-                                ? "诊断（有测试失败）"
-                                : "诊断（测试 / 性能 / 崩溃日志 / 内存图）",
-                            systemImage: "stethoscope"
-                        )
-                    }
-                    Button {
-                        showGit = true
-                    } label: {
-                        Label(
-                            store.gitRepository != nil && !store.gitStatus.isEmpty
-                                ? "本地 Git（有未提交改动）"
-                                : "本地 Git（提交 / 差异 / 分支）",
-                            systemImage: "arrow.triangle.branch"
-                        )
-                    }
-                    Button {
-                        showSlots = true
-                    } label: {
-                        Label(
-                            store.toolchainReady ? "工具链已就绪" : "工具链未就绪",
-                            systemImage: store.toolchainReady
-                                ? "shippingbox.fill" : "shippingbox"
-                        )
-                    }
-                    if supportsMultipleScenes {
-                        Button {
-                            openWindow(id: MiniXcodeSceneID.workspace)
-                        } label: {
-                            Label("新建工作区窗口",
-                                  systemImage: "rectangle.on.rectangle")
-                        }
-                        if let file = store.selectedFile, !file.isFolder {
-                            Button {
-                                openWindow(value: file.relativePath)
-                            } label: {
-                                Label("当前文件在新窗口打开",
-                                      systemImage: "doc.on.doc")
-                            }
-                        }
-                    }
-                }
-                Section("其他") {
-                    Button {
-                        helpInitialTopicID = nil
-                        showHelp = true
-                    } label: {
-                        Label("帮助文档", systemImage: "questionmark.circle")
-                    }
-                    Button {
-                        showSettings = true
-                    } label: {
-                        Label("设置", systemImage: "gearshape")
-                    }
-                }
+            // 工具栏里的 Menu 在 iOS 26 的导航栏里偶发点了没反应；
+            // 改成明确的按钮打开二级「更多」页，每个动作都是真按钮。
+            Button {
+                showMoreActions = true
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
             .accessibilityLabel("更多")
+            .accessibilityHint("打开更多操作页面")
         }
     }
 
@@ -1926,6 +1914,173 @@ struct WorkspaceView: View {
     }
 }
 
+// MARK: - 更多操作（工具栏「…」二级页）
+
+/// 工具栏三点按钮打开的二级操作页：把次要入口从主界面收进这里，
+/// 每一项都是真实按钮（不用 toolbar Menu，避开 iOS 26 导航栏菜单
+/// 偶发点击无响应），动作前先关页再在主循环下一拍呈现目标页。
+private struct WorkspaceMoreActionsView: View {
+    @ObservedObject var store: WorkspaceStore
+    var isSingleColumn: Bool
+    var isThreeColumn: Bool
+    var supportsMultipleScenes: Bool
+    var onRun: () -> Void
+    var onStop: () -> Void
+    var onCommandPalette: () -> Void
+    var onConsole: () -> Void
+    var onProjects: () -> Void
+    var onSave: () -> Void
+    var onInspector: () -> Void
+    var onBuild: () -> Void
+    var onDiagnostics: () -> Void
+    var onGit: () -> Void
+    var onSlots: () -> Void
+    var onNewWindow: (() -> Void)?
+    var onOpenFileWindow: (() -> Void)?
+    var onHelp: () -> Void
+    var onSettings: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("运行与构建") {
+                    Button {
+                        perform(onRun)
+                    } label: {
+                        Label("运行", systemImage: "play.fill")
+                    }
+                    .disabled(store.buildState.isActive)
+                    Button {
+                        perform(onStop)
+                    } label: {
+                        Label("停止", systemImage: "stop.fill")
+                    }
+                    .disabled(!store.buildState.isActive)
+                    Button {
+                        perform(onBuild)
+                    } label: {
+                        Label(
+                            store.build.diagnosticSummary.errorCount > 0
+                                ? "构建（\(store.build.diagnosticSummary.errorCount) 个错误）"
+                                : "构建（诊断 / 日志 / 产物）",
+                            systemImage: "hammer"
+                        )
+                    }
+                    Button {
+                        perform(onCommandPalette)
+                    } label: {
+                        Label("命令面板", systemImage: "command")
+                    }
+                }
+                Section("项目与文件") {
+                    Button {
+                        perform(onProjects)
+                    } label: {
+                        Label("项目管理", systemImage: "folder")
+                    }
+                    Button {
+                        perform(onSave)
+                    } label: {
+                        Label("保存当前文件", systemImage: "square.and.arrow.down")
+                    }
+                    .disabled(store.selectedFile?.isDirty != true)
+                    if supportsMultipleScenes {
+                        if let onNewWindow {
+                            Button {
+                                perform(onNewWindow)
+                            } label: {
+                                Label("新建工作区窗口",
+                                      systemImage: "rectangle.on.rectangle")
+                            }
+                        }
+                        if let onOpenFileWindow {
+                            Button {
+                                perform(onOpenFileWindow)
+                            } label: {
+                                Label("当前文件在新窗口打开",
+                                      systemImage: "doc.on.doc")
+                            }
+                        }
+                    }
+                }
+                Section("面板") {
+                    if !isThreeColumn {
+                        Button {
+                            perform(onInspector)
+                        } label: {
+                            Label("检查器", systemImage: "sidebar.right")
+                        }
+                    }
+                    Button {
+                        perform(onConsole)
+                    } label: {
+                        Label("显示 / 隐藏控制台", systemImage: "terminal")
+                    }
+                }
+                Section("工具") {
+                    Button {
+                        perform(onDiagnostics)
+                    } label: {
+                        Label(
+                            (store.testRunner.lastRecord?.summary.failedCount ?? 0) > 0
+                                ? "诊断（有测试失败）"
+                                : "诊断（测试 / 性能 / 崩溃日志 / 内存图）",
+                            systemImage: "stethoscope"
+                        )
+                    }
+                    Button {
+                        perform(onGit)
+                    } label: {
+                        Label(
+                            store.gitRepository != nil && !store.gitStatus.isEmpty
+                                ? "本地 Git（有未提交改动）"
+                                : "本地 Git（提交 / 差异 / 分支）",
+                            systemImage: "arrow.triangle.branch"
+                        )
+                    }
+                    Button {
+                        perform(onSlots)
+                    } label: {
+                        Label(
+                            store.toolchainReady ? "工具链与签名（已就绪）" : "工具链与签名",
+                            systemImage: store.toolchainReady
+                                ? "shippingbox.fill" : "shippingbox"
+                        )
+                    }
+                }
+                Section("其他") {
+                    Button {
+                        perform(onHelp)
+                    } label: {
+                        Label("帮助文档", systemImage: "questionmark.circle")
+                    }
+                    Button {
+                        perform(onSettings)
+                    } label: {
+                        Label("设置", systemImage: "gearshape")
+                    }
+                }
+            }
+            .navigationTitle("更多")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+
+    /// 先关二级页，再在下一拍呈现目标页，避免两个 sheet 打架被吞。
+    private func perform(_ action: @escaping () -> Void) {
+        dismiss()
+        DispatchQueue.main.async {
+            action()
+        }
+    }
+}
+
 // MARK: - 检查器（Xcode 右栏 Utilities）
 
 struct InspectorView: View {
@@ -1936,6 +2091,8 @@ struct InspectorView: View {
     var onOpenPackageScheme: (Int) -> Void = { _ in }
     /// 打开运行目标页（模拟器占位 + 真机目标说明）。
     var onOpenDestination: () -> Void = {}
+    /// 打开工具链/签名材料导入页。
+    var onOpenSlots: () -> Void = {}
     @State private var tab = 0
 
     var body: some View {
@@ -2077,7 +2234,12 @@ struct InspectorView: View {
                 Text(store.signingManager.renewalAssessment().message)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text("导入/更换证书与描述文件在顶部「工具链」页的签名区。")
+                Button {
+                    onOpenSlots()
+                } label: {
+                    Label("导入 / 更换签名材料…", systemImage: "square.and.arrow.down")
+                }
+                Text("在工具链页的「签名」区导入证书与描述文件，导入后本机会自动解析并建立签名状态。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -2118,7 +2280,7 @@ struct InspectorView: View {
             }
             Section("断点（\(store.debugger.breakpoints.count)）") {
                 if store.debugger.breakpoints.isEmpty {
-                    Text("在编辑器左侧槽位点击添加断点。")
+                    Text("在编辑器左侧行号区点击添加断点。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

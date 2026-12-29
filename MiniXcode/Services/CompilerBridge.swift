@@ -44,7 +44,7 @@ public enum CompilerBridgeError: Error, Equatable, LocalizedError, Sendable {
         case .capabilityMissing(let name, let capability):
             return "编译器后端 \(name) 不支持：\(capability)"
         case .slotNotReady(let kind, let state):
-            return "\(kind.displayName) 槽位未就绪（\(state)），请先上传 Xcode .aea/.xip 填充槽位"
+            return "工具链未就绪：\(kind.displayName)（\(state)），请先在工具链页导入 Xcode .aea/.xip"
         case .invalidRequest(let detail):
             return "编译请求不合法：\(detail)"
         case .sourceMissing(let path):
@@ -343,7 +343,7 @@ public struct CompileRequest: Equatable, Sendable {
             }
             guard slot.resolvedURL(under: slotRootURL) != nil else {
                 throw CompilerBridgeError.slotNotReady(
-                    kind: kind, stateDescription: "槽位路径未登记或不安全"
+                    kind: kind, stateDescription: "工具链路径未登记或不安全"
                 )
             }
         }
@@ -566,7 +566,7 @@ public enum CompilerPipelineState: Equatable, Sendable {
     public var displayText: String {
         switch self {
         case .idle: return "待命"
-        case .validatingSlots: return "校验槽位"
+        case .validatingSlots: return "校验工具链"
         case .compiling: return "编译中"
         case .linking: return "链接中"
         case .bundling: return "组装 App 包"

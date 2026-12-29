@@ -400,11 +400,12 @@ final class WorkspaceStore: ObservableObject {
         loadSigningSlots()
         subscribe()
         syncSigningSlot()
+        syncSigningSessionFromImportedMaterials()
         let assessment = signingManager.checkRenewal()
         if assessment.shouldRemindNow {
             log(.warning, assessment.message)
         }
-        log(.info, "MiniXcode 已就绪。导入 Xcode 的 .aea / .xip 并提取后，工具链槽位才会就绪。")
+        log(.info, "MiniXcode 已就绪。导入 .aea / .xip 安装包后会自动提取工具链。")
     }
 
     static func defaultToolchainRoot() -> URL {
@@ -2377,8 +2378,8 @@ final class WorkspaceStore: ObservableObject {
         } else if testRunner.selectedTests.isEmpty {
             message = "没有勾选任何用例，先勾选要运行的测试。"
         } else if !toolchainReady {
-            message = "工具链槽位未就绪（\(readySlotCount)/\(archiveSlots.count)），"
-                + "先在「工具链槽位」页导入 Xcode 安装包并提取。"
+            message = "工具链未就绪，"
+                + "先在「工具链」页导入 Xcode 安装包并提取。"
         } else if !build.capabilities.canCompileSwift {
             message = "已勾选 \(testRunner.selectedTests.count) 个用例，"
                 + "但编译器内部库未接入（\(build.backendName)："
@@ -2501,7 +2502,7 @@ final class WorkspaceStore: ObservableObject {
             stop()
         case "b", "breakpoint", "breakpoints":
             if debugger.breakpoints.isEmpty {
-                log(.info, "没有断点。在编辑器左侧槽位点击添加。")
+                log(.info, "没有断点。在编辑器行号左侧点击即可添加。")
             } else {
                 for breakpoint in debugger.breakpoints {
                     log(.debug, "\(breakpoint.filePath):\(breakpoint.line)"
@@ -2562,7 +2563,7 @@ final class WorkspaceStore: ObservableObject {
         do {
             try signingManager.loadSlots(from: data)
         } catch {
-            log(.warning, "签名材料登记读取失败，已按空槽位启动：\(error.localizedDescription)")
+            log(.warning, "签名材料登记读取失败，已按未导入启动：\(error.localizedDescription)")
         }
     }
 
@@ -3109,8 +3110,8 @@ final class WorkspaceStore: ObservableObject {
             sourceFormat: current?.sourceFormat ?? .unknown,
             installedAt: ready ? Date() : nil,
             notes: ready
-                ? "证书与描述文件已在签名管理器登记"
-                : "在「槽位」页签名区登录并安装证书/描述文件"
+                ? "证书与描述文件已导入签名管理器"
+                : "在「工具链」页签名区导入证书与描述文件"
         )
         archiveSlots = ArchiveSlotCatalog.applying(slot, to: archiveSlots)
         saveManifest()
@@ -3145,7 +3146,7 @@ final class WorkspaceStore: ObservableObject {
             guard slot.isReady, slot.kind != .signingTools,
                   !slot.verifyOnDisk(under: root) else { return slot }
             var downgraded = slot
-            downgraded.state = .stale(reason: "登记的槽位文件不在磁盘上，请重新提取")
+            downgraded.state = .stale(reason: "已提取的文件不在本机，请重新提取")
             return downgraded
         }
     }
@@ -3160,7 +3161,7 @@ final class WorkspaceStore: ObservableObject {
         do {
             try manifest.write(to: manifestURL)
         } catch {
-            log(.warning, "槽位 manifest 保存失败：\(error.localizedDescription)")
+            log(.warning, "工具链记录保存失败：\(error.localizedDescription)")
         }
     }
 
@@ -3171,7 +3172,7 @@ final class WorkspaceStore: ObservableObject {
     // MARK: 安装包导入（XcodeArchive.inspect 真解析）
 
     /// 选文件后调用：后台真解析文件头/TOC/segment 表（不看扩展名猜），
-    /// 结果进 archiveInfo + extractionPlan 展示；失败如实报错。
+    /// 解析成功后自动开始提取 iPhoneOS.sdk；失败如实报错。
     func importArchive(url: URL) {
         guard !archiveState.isBusy else {
             lastError = "正在处理上一个安装包，请等它完成或先取消。"
@@ -3231,9 +3232,9 @@ final class WorkspaceStore: ObservableObject {
             extractionPlan = XcodeArchive.makeExtractionPlan(info: info)
             archiveState = .inspected
             log(.success, "解析完成：\(info.summary)")
-            for warning in info.warnings {
-                log(.warning, warning)
-            }
+            // 用户选中安装包就立即开始提取，不再多一步确认；
+            // 提取可取消，进度与取消按钮在工具链页。
+            extractArchive()
         case .failure(let failure):
             let message = failure.message
             archiveState = .failed(message: message)
@@ -3282,7 +3283,7 @@ final class WorkspaceStore: ObservableObject {
                 sourceArchiveName: info.fileName, sourceFormat: info.format
             ))
         }
-        log(.info, "开始提取 \(info.fileName) 的 iPhoneOS.sdk 到槽位（其余部分只计数不落盘）…")
+        log(.info, "开始提取 \(info.fileName) 的 iPhoneOS.sdk（其余部分只计数不落盘）…")
         let root = toolchainRoot
         let reporter = ExtractionProgressReporter()
         let store = self
@@ -3349,7 +3350,7 @@ final class WorkspaceStore: ObservableObject {
                 )
                 if probed[kind] == nil || !slot.verifyOnDisk(under: toolchainRoot) {
                     slot.state = .failed(
-                        reason: "提取完成但标志文件未找到，槽位不算就绪"
+                        reason: "提取完成但关键文件未找到，工具链不算就绪"
                     )
                 }
                 updateSlot(slot)
@@ -3358,7 +3359,7 @@ final class WorkspaceStore: ObservableObject {
             archiveState = .inspected
             log(.success, "提取完成：\(report.extractedFileCount) 个文件，"
                 + "\(ByteCountFormatter.string(fromByteCount: Int64(report.extractedByteCount), countStyle: .file))，"
-                + "跳过 \(report.skippedCount) 条。\(readiness.summary)。")
+                + "跳过 \(report.skippedCount) 条。")
             for warning in report.warnings {
                 log(.warning, warning)
             }
@@ -3407,6 +3408,6 @@ final class WorkspaceStore: ObservableObject {
         syncSigningSlot()
         saveManifest()
         archiveState = archiveInfo == nil ? .idle : .inspected
-        log(.info, "已清空提取的工具链槽位。")
+        log(.info, "已清空提取的工具链文件。")
     }
 }

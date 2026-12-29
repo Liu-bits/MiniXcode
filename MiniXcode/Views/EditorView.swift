@@ -1855,10 +1855,7 @@ struct EditorView: View {
             .accessibilityLabel("更多编辑工具")
         }
         .font(.subheadline)
-        .background(.thinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(
-            MXTheme.separator.opacity(0.5), lineWidth: 0.5
-        ))
+        .mxGlassCapsule()
         .padding(8)
     }
 
@@ -2508,9 +2505,10 @@ private struct CodeTextView: UIViewRepresentable {
             textView.selectedRange = clamped(selection, in: textView)
             return
         }
-        let full = NSRange(location: 0, length: storage.length)
+        // Enumerating the highlighted runs covers the full range, so a
+        // separate full-range reset is unnecessary (it also cleared the
+        // paragraph style for a frame and caused visible flicker).
         storage.beginEditing()
-        storage.setAttributes(typingAttributes, range: full)
         highlighted.enumerateAttributes(
             in: NSRange(location: 0, length: highlighted.length)
         ) { attributes, range, _ in
@@ -2519,20 +2517,101 @@ private struct CodeTextView: UIViewRepresentable {
         storage.endEditing()
     }
 
+    /// Fast path for cursor movement: only repaint the old/new current-line
+    /// background instead of re-running the whole highlighter.
+    private func applyCurrentLineChange(
+        in textView: UITextView, from old: Int?, to new: Int?
+    ) {
+        let storage = textView.textStorage
+        let text = textView.text ?? ""
+        var touched: [NSRange] = []
+        for line in [old, new] {
+            if let line, let range = lineRange(for: line, in: text), range.length > 0 {
+                touched.append(range)
+            }
+        }
+        guard !touched.isEmpty else { return }
+        storage.beginEditing()
+        for range in touched {
+            storage.removeAttribute(.backgroundColor, range: range)
+        }
+        if let new, let range = lineRange(for: new, in: text), range.length > 0 {
+            storage.addAttribute(
+                .backgroundColor, value: theme.currentLine.uiColor, range: range
+            )
+        }
+        // Removing the old background may also have removed search/bracket
+        // overlays on those lines; re-apply them (they are few ranges).
+        for range in matchRanges {
+            if let safe = clamped(range, in: textView) {
+                storage.addAttribute(
+                    .backgroundColor,
+                    value: UIColor.systemYellow.withAlphaComponent(0.35),
+                    range: safe
+                )
+            }
+        }
+        if let activeMatchRange,
+           let safe = clamped(activeMatchRange, in: textView) {
+            storage.addAttribute(
+                .backgroundColor,
+                value: UIColor.systemOrange.withAlphaComponent(0.55),
+                range: safe
+            )
+        }
+        let boldFont = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .bold)
+        for range in bracketRanges {
+            if let safe = clamped(range, in: textView) {
+                storage.addAttributes([
+                    .backgroundColor: UIColor.systemBlue.withAlphaComponent(0.28),
+                    .font: boldFont,
+                ], range: safe)
+            }
+        }
+        if let unmatchedBracketRange,
+           let safe = clamped(unmatchedBracketRange, in: textView) {
+            storage.addAttributes([
+                .backgroundColor: UIColor.systemRed.withAlphaComponent(0.35),
+                .font: boldFont,
+            ], range: safe)
+        }
+        storage.endEditing()
+    }
+
+    private func lineRange(for line: Int, in text: String) -> NSRange? {
+        guard line >= 1 else { return nil }
+        let ns = text as NSString
+        var current = 1
+        var start = 0
+        while current < line {
+            let search = NSRange(location: start, length: ns.length - start)
+            let newline = ns.range(of: "\n", range: search)
+            guard newline.location != NSNotFound else { return nil }
+            start = newline.location + 1
+            current += 1
+        }
+        let rest = NSRange(location: start, length: ns.length - start)
+        let newline = ns.range(of: "\n", range: rest)
+        let end = newline.location == NSNotFound ? ns.length : newline.location
+        return NSRange(location: start, length: end - start)
+    }
+
     func updateUIView(_ textView: UITextView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
         let needsTextSync = textView.text != projection.displayText
-        // 当前行/括号变化不触发全文重高亮：那是滚动闪烁卡顿的主因。
-        let highlightChanged =
+        let styleChanged =
+            coordinator.lastFontSize != fontSize
+            || coordinator.lastTheme != theme
+        // 查找/括号变化需要重新上色；光标行变化只走增量底色更新。
+        let overlayChanged =
             coordinator.lastMatchRanges != matchRanges
             || coordinator.lastActiveMatchRange != activeMatchRange
-            || coordinator.lastFontSize != fontSize
-            || coordinator.lastTheme != theme
-        // 背景/正文色每帧对齐主题（便宜），语法色走下面的重高亮。
-        textView.backgroundColor = theme.background.uiColor
-        textView.textColor = theme.plain.uiColor
-        if needsTextSync || highlightChanged {
+            || coordinator.lastBracketRanges != bracketRanges
+            || coordinator.lastUnmatchedBracketRange != unmatchedBracketRange
+        let needsFullHighlight =
+            needsTextSync || styleChanged || overlayChanged
+        if needsFullHighlight {
             // 显示文本换了（折叠/展开/外部改动）时选区按旧投影映射到
             // 源码再映射到新投影，光标不跳到无关位置；仅高亮变化时
             // 选区原样保留。
@@ -2553,7 +2632,18 @@ private struct CodeTextView: UIViewRepresentable {
             } else {
                 selection = textView.selectedRange
             }
-            textView.font = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+            textView.backgroundColor = theme.background.uiColor
+            // Never reset textColor on every SwiftUI update: on UITextView
+            // that overwrites every foreground color in attributedText and
+            // wipes syntax highlighting.
+            if needsTextSync || styleChanged {
+                textView.textColor = theme.plain.uiColor
+            }
+            if styleChanged {
+                textView.font = UIFont.monospacedSystemFont(
+                    ofSize: fontSize, weight: .regular
+                )
+            }
             if needsTextSync {
                 textView.attributedText = highlightedText()
             } else {
@@ -2561,6 +2651,15 @@ private struct CodeTextView: UIViewRepresentable {
             }
             textView.typingAttributes = typingAttributes
             textView.selectedRange = clamped(selection, in: textView)
+        } else {
+            textView.backgroundColor = theme.background.uiColor
+            if coordinator.lastDisplayCurrentLine != displayCurrentLine {
+                applyCurrentLineChange(
+                    in: textView,
+                    from: coordinator.lastDisplayCurrentLine,
+                    to: displayCurrentLine
+                )
+            }
         }
         coordinator.lastDisplayCurrentLine = displayCurrentLine
         coordinator.lastMatchRanges = matchRanges
@@ -2621,6 +2720,8 @@ private struct CodeTextView: UIViewRepresentable {
         var pendingProjection: EditorAssist.FoldProjection?
         /// 放行系统编辑时记录的显示坐标编辑，didChange 映射回源码。
         var pendingDisplayEdit: (range: NSRange, replacement: String)?
+        /// 合并滚动回调：一帧只同步一次滚动偏移到 SwiftUI 行号槽。
+        private var scrollUpdateScheduled = false
 
         init(_ parent: CodeTextView) {
             self.parent = parent
@@ -2958,8 +3059,16 @@ private struct CodeTextView: UIViewRepresentable {
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             let offset = scrollView.contentOffset.y
             guard abs(offset - parent.scrollOffsetY) > 0.5 else { return }
-            DispatchQueue.main.async { [weak self] in
-                self?.parent.scrollOffsetY = offset
+            guard !scrollUpdateScheduled else { return }
+            scrollUpdateScheduled = true
+            DispatchQueue.main.async { [weak self, weak scrollView] in
+                guard let self else { return }
+                self.scrollUpdateScheduled = false
+                guard let scrollView else { return }
+                let latest = scrollView.contentOffset.y
+                if abs(latest - self.parent.scrollOffsetY) > 0.5 {
+                    self.parent.scrollOffsetY = latest
+                }
             }
         }
 
@@ -3058,17 +3167,13 @@ enum SwiftHighlighter {
         let fullRange = NSRange(location: 0, length: result.length)
         guard fullRange.length > 0 else { return result }
 
-        // 顺序：先类型/数字/关键字/属性，最后字符串与注释覆盖，避免注释里误染。
-        // 正则全部只编译一次（以前每次高亮都重新编译 8 条正则，
-        // 大文件每敲一个字都卡一下的主因之一）。
-        apply(Self.typeRegex, color: theme.type.uiColor, to: result, range: fullRange)
-        apply(Self.numberRegex, color: theme.number.uiColor, to: result, range: fullRange)
-        apply(Self.atRegex, color: theme.attribute.uiColor, to: result, range: fullRange)
-        apply(Self.hashRegex, color: theme.attribute.uiColor, to: result, range: fullRange)
-        applyKeywordPass(to: result, range: fullRange, color: theme.keyword.uiColor)
-        apply(Self.stringRegex, color: theme.string.uiColor, to: result, range: fullRange)
-        apply(Self.lineCommentRegex, color: theme.comment.uiColor, to: result, range: fullRange)
-        apply(Self.blockCommentRegex, color: theme.comment.uiColor, to: result, range: fullRange)
+        // 单次扫描词法着色（注释/字符串整段跳过，不再跑 8 条正则）。
+        // 大文件每敲一个字只做一次线性扫描，滚动不再触发重高亮。
+        for run in SwiftSyntaxLexer.coloredRuns(in: source, theme: theme) {
+            result.addAttribute(
+                .foregroundColor, value: run.color, range: run.range
+            )
+        }
 
         if let currentLine {
             let lineRange = rangeOfLine(currentLine, in: source)
