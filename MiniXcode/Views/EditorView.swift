@@ -295,7 +295,7 @@ struct EditorView: View {
             try? await Task.sleep(nanoseconds: 150_000_000)
             guard !Task.isCancelled else { return }
             deferredFoldRegions = codeAssistEnabled
-                ? EditorAssist.foldRegions(in: file.content) : []
+                ? assistCache.regions(content: file.content) : []
         }
         .alert("跳转到行", isPresented: $showGoToLine) {
             TextField("行号（1–\(lineCount)）", text: $goToLineText)
