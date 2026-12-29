@@ -415,6 +415,12 @@ public final class SigningManager: ObservableObject {
     // MARK: Slot persistence (metadata only, no secrets)
 
     public func encodeSlots() throws -> Data {
+        try encodeSlots(slots)
+    }
+
+    /// 编码指定数组：@Published 的 willSet 阶段 slots 还没更新，
+    /// 调用方拿到新数组时用这个入口立即持久化，不落后一拍。
+    public func encodeSlots(_ slots: [SigningSlot]) throws -> Data {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys]
