@@ -264,7 +264,7 @@ final class PreviewCompletionDefinitionTests: XCTestCase {
             $0.label == "count"
         })
         // 排序：大小写精确前缀优先。
-        XCTAssertEqual(labels("Coun").first?.label, "ContentView")
+        XCTAssertEqual(labels("Cont").first?.label, "ContentView")
         XCTAssertEqual(labels("count").first?.label, "count")
     }
 

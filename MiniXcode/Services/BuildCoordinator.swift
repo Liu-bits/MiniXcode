@@ -10,6 +10,29 @@ public enum BuildLogLevel: String, Codable, Equatable, Sendable {
     case error
 }
 
+/// 日志页的级别筛选。
+public enum BuildLogFilter: String, CaseIterable, Equatable, Sendable {
+    case all
+    case errors
+    case warnings
+
+    public func title(chinese: Bool) -> String {
+        switch self {
+        case .all: return chinese ? "全部" : "All"
+        case .errors: return chinese ? "错误" : "Errors"
+        case .warnings: return chinese ? "警告" : "Warnings"
+        }
+    }
+
+    public func includes(_ level: BuildLogLevel) -> Bool {
+        switch self {
+        case .all: return true
+        case .errors: return level == .error
+        case .warnings: return level == .warning
+        }
+    }
+}
+
 /// 一条构建日志：阶段 + 时间 + 内容。日志页与持久化记录共用。
 public struct BuildLogEntry: Identifiable, Codable, Equatable, Sendable {
     public var id: UUID
@@ -61,6 +84,93 @@ public struct DiagnosticSummary: Equatable, Sendable {
     }
 
     private static func severityRank(_ severity: CompilerDiagnosticSeverity) -> Int {
+        switch severity {
+        case .error: return 0
+        case .warning: return 1
+        case .note: return 2
+        case .remark: return 3
+        }
+    }
+}
+
+/// 按文件聚合的构建诊断（Issue Navigator 式分组）。
+/// filePath 为 nil 表示编译器没给出文件位置（归到「其他」组）。
+public struct DiagnosticFileGroup: Identifiable, Equatable, Sendable {
+    public let filePath: String?
+    public let diagnostics: [CompilerDiagnostic]
+
+    public var id: String { filePath ?? "__no_file__" }
+
+    /// 文件名（路径最后一段）；无路径返回 nil。
+    public var fileName: String? {
+        guard let filePath, !filePath.isEmpty else { return nil }
+        let name = (filePath as NSString).lastPathComponent
+        return name.isEmpty ? nil : name
+    }
+
+    public var counts: DiagnosticSummary {
+        DiagnosticSummary(diagnostics: diagnostics)
+    }
+
+    /// 按文件分组：组内按行号→列号→严重度排序；组间按
+    /// 错误多的在前、总数多的在前、路径字典序；无文件组殿后。
+    public static func groupedByFile(
+        _ diagnostics: [CompilerDiagnostic]
+    ) -> [DiagnosticFileGroup] {
+        var byFile: [String: [CompilerDiagnostic]] = [:]
+        var noFile: [CompilerDiagnostic] = []
+        for diagnostic in diagnostics {
+            if let path = diagnostic.filePath, !path.isEmpty {
+                byFile[path, default: []].append(diagnostic)
+            } else {
+                noFile.append(diagnostic)
+            }
+        }
+        var groups = byFile.map { path, items in
+            DiagnosticFileGroup(
+                filePath: path,
+                diagnostics: sortWithinFile(items)
+            )
+        }.sorted { lhs, rhs in
+            let left = lhs.counts
+            let right = rhs.counts
+            if left.errorCount != right.errorCount {
+                return left.errorCount > right.errorCount
+            }
+            if lhs.diagnostics.count != rhs.diagnostics.count {
+                return lhs.diagnostics.count > rhs.diagnostics.count
+            }
+            return (lhs.filePath ?? "") < (rhs.filePath ?? "")
+        }
+        if !noFile.isEmpty {
+            groups.append(DiagnosticFileGroup(
+                filePath: nil,
+                diagnostics: sortWithinFile(noFile)
+            ))
+        }
+        return groups
+    }
+
+    private static func sortWithinFile(
+        _ items: [CompilerDiagnostic]
+    ) -> [CompilerDiagnostic] {
+        items.sorted { lhs, rhs in
+            let leftLine = lhs.line ?? Int.max
+            let rightLine = rhs.line ?? Int.max
+            if leftLine != rightLine { return leftLine < rightLine }
+            let leftColumn = lhs.column ?? Int.max
+            let rightColumn = rhs.column ?? Int.max
+            if leftColumn != rightColumn { return leftColumn < rightColumn }
+            let leftRank = severityRank(lhs.severity)
+            let rightRank = severityRank(rhs.severity)
+            if leftRank != rightRank { return leftRank < rightRank }
+            return lhs.message < rhs.message
+        }
+    }
+
+    private static func severityRank(
+        _ severity: CompilerDiagnosticSeverity
+    ) -> Int {
         switch severity {
         case .error: return 0
         case .warning: return 1
@@ -636,6 +746,24 @@ public final class BuildCoordinator: ObservableObject {
     public func clearLog() {
         guard !isBuilding else { return }
         logEntries = []
+    }
+
+    /// 按级别与关键词过滤日志；关键词分词后全部命中
+    /// （消息、阶段名、级别），大小写不敏感。
+    public static func filteredLogEntries(
+        _ entries: [BuildLogEntry],
+        filter: BuildLogFilter = .all,
+        searchText: String = ""
+    ) -> [BuildLogEntry] {
+        let tokens = searchText.lowercased()
+            .split(whereSeparator: { $0.isWhitespace })
+        return entries.filter { entry in
+            guard filter.includes(entry.level) else { return false }
+            if tokens.isEmpty { return true }
+            let haystack = (entry.stage + "\n" + entry.level.rawValue
+                + "\n" + entry.message).lowercased()
+            return tokens.allSatisfy { haystack.contains($0) }
+        }
     }
 
     public var plainTextLog: String {

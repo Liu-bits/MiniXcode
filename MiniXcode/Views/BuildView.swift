@@ -17,6 +17,8 @@ struct BuildView: View {
 
     @State private var tab = 0
     @State private var diagnosticFilter: DiagnosticFilter = .all
+    @State private var logFilter: BuildLogFilter = .all
+    @State private var logSearchText = ""
     @State private var exportDocument: IPAFileDocument?
     @State private var exportFileName = "App.ipa"
     @State private var exportContentType: UTType =
@@ -30,6 +32,7 @@ struct BuildView: View {
 
     private var build: BuildCoordinator { store.build }
     private var s: MXStrings { settings.strings }
+    private var chinese: Bool { settings.language.isChinese }
 
     private enum DiagnosticFilter: String, CaseIterable {
         case all, errors, warnings
@@ -326,24 +329,88 @@ struct BuildView: View {
                     text: emptyDiagnosticsText
                 )
             } else {
-                List(visibleDiagnostics) { diagnostic in
-                    Button {
-                        if store.openDiagnostic(diagnostic) {
-                            dismiss()
+                List {
+                    ForEach(DiagnosticFileGroup.groupedByFile(visibleDiagnostics)) { group in
+                        Section {
+                            ForEach(group.diagnostics) { diagnostic in
+                                diagnosticRowButton(diagnostic)
+                            }
+                        } header: {
+                            diagnosticGroupHeader(group)
                         }
-                    } label: {
-                        diagnosticRow(diagnostic)
                     }
-                    .buttonStyle(.plain)
                 }
                 .listStyle(.plain)
             }
         }
     }
 
+    private func diagnosticRowButton(
+        _ diagnostic: CompilerDiagnostic
+    ) -> some View {
+        Group {
+            if diagnostic.filePath != nil {
+                Button {
+                    if store.openDiagnostic(diagnostic) {
+                        dismiss()
+                    } else {
+                        actionError = s.t(
+                            "这个文件已不在项目中，无法跳转。",
+                            "That file is no longer in the project, so it cannot be opened."
+                        )
+                    }
+                } label: {
+                    diagnosticRow(diagnostic)
+                }
+                .buttonStyle(.plain)
+            } else {
+                diagnosticRow(diagnostic)
+            }
+        }
+    }
+
+    private func diagnosticGroupHeader(
+        _ group: DiagnosticFileGroup
+    ) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "doc.text")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(group.fileName ?? s.t("其他", "Other"))
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 0)
+            Text(diagnosticGroupCountText(group))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .textCase(nil)
+    }
+
+    private func diagnosticGroupCountText(
+        _ group: DiagnosticFileGroup
+    ) -> String {
+        let counts = group.counts
+        var parts: [String] = []
+        if counts.errorCount > 0 {
+            parts.append("\(counts.errorCount) \(s.t("错误", "errors"))")
+        }
+        if counts.warningCount > 0 {
+            parts.append("\(counts.warningCount) \(s.t("警告", "warnings"))")
+        }
+        if counts.noteCount > 0 {
+            parts.append("\(counts.noteCount) \(s.t("注记", "notes"))")
+        }
+        return parts.joined(separator: " · ")
+    }
+
     private var emptyDiagnosticsText: String {
         if build.isBuilding {
             return s.t("构建中，诊断会出现在这里。", "Building… issues will appear here.")
+        }
+        if visibleDiagnostics.isEmpty, !build.diagnostics.isEmpty {
+            return s.t("当前筛选下没有诊断。", "No diagnostics match this filter.")
         }
         if !build.hasBuilt {
             return s.t("还没有构建过。点右上角「构建」后，编译诊断会出现在这里。",
@@ -436,35 +503,91 @@ struct BuildView: View {
 
     // MARK: - 日志
 
+    private var filteredLogEntries: [BuildLogEntry] {
+        BuildCoordinator.filteredLogEntries(
+            build.logEntries,
+            filter: logFilter,
+            searchText: logSearchText
+        )
+    }
+
+    private var logCountText: String {
+        let total = build.logEntries.count
+        if filteredLogEntries.count != total {
+            return s.t(
+                "显示 \(filteredLogEntries.count) / 共 \(total) 条",
+                "\(filteredLogEntries.count) of \(total) entries"
+            )
+        }
+        return s.t("\(total) 条", "\(total) entries")
+    }
+
     private var logPane: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Text("\(build.logEntries.count) \(s.t("条", "entries"))")
+                Menu {
+                    ForEach(BuildLogFilter.allCases, id: \.self) { option in
+                        Button {
+                            logFilter = option
+                        } label: {
+                            if logFilter == option {
+                                Label(
+                                    option.title(chinese: chinese),
+                                    systemImage: "checkmark"
+                                )
+                            } else {
+                                Text(option.title(chinese: chinese))
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "line.3.horizontal.decrease.circle")
+                        Text(logFilter.title(chinese: chinese))
+                    }
+                    .font(.subheadline)
+                }
+                .accessibilityLabel(s.t("筛选日志", "Filter log"))
+                Text(logCountText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button {
-                    UIPasteboard.general.string = build.plainTextLog
-                    copiedLog = true
+                Menu {
+                    Button {
+                        UIPasteboard.general.string = build.plainTextLog
+                        copiedLog = true
+                    } label: {
+                        Label(
+                            copiedLog
+                                ? s.t("已复制", "Copied")
+                                : s.t("复制日志", "Copy log"),
+                            systemImage: copiedLog
+                                ? "checkmark" : "doc.on.doc"
+                        )
+                    }
+                    .disabled(build.logEntries.isEmpty)
+                    Button(role: .destructive) {
+                        build.clearLog()
+                        logSearchText = ""
+                        logFilter = .all
+                        copiedLog = false
+                    } label: {
+                        Label(s.t("清空", "Clear"), systemImage: "trash")
+                    }
+                    .disabled(build.logEntries.isEmpty || build.isBuilding)
                 } label: {
-                    Label(
-                        copiedLog ? s.t("已复制", "Copied") : s.t("复制日志", "Copy log"),
-                        systemImage: copiedLog ? "checkmark" : "doc.on.doc"
-                    )
+                    Image(systemName: "ellipsis.circle")
+                        .font(.title3)
                 }
-                .font(.subheadline)
-                .disabled(build.logEntries.isEmpty)
-                Button(role: .destructive) {
-                    build.clearLog()
-                    copiedLog = false
-                } label: {
-                    Label(s.t("清空", "Clear"), systemImage: "trash")
-                }
-                .font(.subheadline)
-                .disabled(build.logEntries.isEmpty || build.isBuilding)
+                .accessibilityLabel(s.t("更多", "More"))
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
+            if !build.logEntries.isEmpty {
+                logSearchBar
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+            }
             Divider()
 
             if build.logEntries.isEmpty {
@@ -473,11 +596,19 @@ struct BuildView: View {
                     text: s.t("暂无构建日志。构建后每个阶段、进度与输出都会记在这里，并保存到下次打开。",
                               "No build log yet. Every stage, progress update and output will be recorded here and kept for next launch.")
                 )
+            } else if filteredLogEntries.isEmpty {
+                emptyState(
+                    icon: "magnifyingglass",
+                    text: s.t(
+                        "没有匹配的日志。换个关键词或筛选条件试试。",
+                        "No matching log entries. Try another keyword or filter."
+                    )
+                )
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 3) {
-                            ForEach(build.logEntries) { entry in
+                            ForEach(filteredLogEntries) { entry in
                                 logRow(entry).id(entry.id)
                             }
                         }
@@ -485,15 +616,46 @@ struct BuildView: View {
                         .padding(12)
                     }
                     .onChange(of: build.logEntries.count) { _ in
-                        if let last = build.logEntries.last {
-                            withAnimation(.easeOut(duration: 0.15)) {
-                                proxy.scrollTo(last.id, anchor: .bottom)
-                            }
+                        guard logFilter == .all,
+                              logSearchText.trimmingCharacters(
+                                  in: .whitespacesAndNewlines
+                              ).isEmpty,
+                              let last = build.logEntries.last else {
+                            return
+                        }
+                        withAnimation(.easeOut(duration: 0.15)) {
+                            proxy.scrollTo(last.id, anchor: .bottom)
                         }
                     }
                 }
             }
         }
+    }
+
+    private var logSearchBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField(s.t("搜索日志…", "Search log…"), text: $logSearchText)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            if !logSearchText.isEmpty {
+                Button {
+                    logSearchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(s.t("清除搜索", "Clear search"))
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            Color(UIColor.secondarySystemBackground),
+            in: RoundedRectangle(cornerRadius: 10)
+        )
     }
 
     private func logRow(_ entry: BuildLogEntry) -> some View {

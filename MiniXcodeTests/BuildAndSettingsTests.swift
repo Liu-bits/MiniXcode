@@ -147,6 +147,56 @@ final class BuildAndSettingsTests: XCTestCase {
         )
     }
 
+    func testDiagnosticsGroupByFileWithCountsAndOrder() {
+        let diagnostics = [
+            CompilerDiagnostic(severity: .warning, message: "w1", filePath: "/x/B.swift", line: 7),
+            CompilerDiagnostic(severity: .error, message: "e1", filePath: "/x/A.swift", line: 9),
+            CompilerDiagnostic(severity: .note, message: "n1"),
+            CompilerDiagnostic(severity: .error, message: "e2", filePath: "/x/B.swift", line: 3),
+        ]
+        let groups = DiagnosticFileGroup.groupedByFile(diagnostics)
+        XCTAssertEqual(groups.count, 3)
+        XCTAssertEqual(groups[0].filePath, "/x/B.swift")
+        XCTAssertEqual(groups[0].fileName, "B.swift")
+        XCTAssertEqual(groups[0].counts.errorCount, 1)
+        XCTAssertEqual(groups[0].counts.warningCount, 1)
+        XCTAssertEqual(groups[0].diagnostics.map(\.message), ["e2", "w1"])
+        XCTAssertEqual(groups[1].filePath, "/x/A.swift")
+        XCTAssertNil(groups[2].filePath)
+        XCTAssertEqual(groups[2].diagnostics.map(\.message), ["n1"])
+    }
+
+    func testLogFilterByLevelAndSearch() {
+        let entries = [
+            BuildLogEntry(stage: "编译中", level: .info, message: "swiftc -Onone"),
+            BuildLogEntry(stage: "编译中", level: .warning, message: "unused variable x"),
+            BuildLogEntry(stage: "链接中", level: .error, message: "Undefined symbols: Foo"),
+        ]
+        XCTAssertEqual(
+            BuildCoordinator.filteredLogEntries(entries, filter: .errors).map(\.message),
+            ["Undefined symbols: Foo"]
+        )
+        XCTAssertEqual(
+            BuildCoordinator.filteredLogEntries(entries, filter: .warnings).map(\.message),
+            ["unused variable x"]
+        )
+        XCTAssertEqual(
+            BuildCoordinator.filteredLogEntries(entries, searchText: "SWIFTC").map(\.message),
+            ["swiftc -Onone"]
+        )
+        XCTAssertEqual(
+            BuildCoordinator.filteredLogEntries(entries, searchText: "undefined foo").map(\.message),
+            ["Undefined symbols: Foo"]
+        )
+        XCTAssertEqual(
+            BuildCoordinator.filteredLogEntries(entries, searchText: "链接").map(\.message),
+            ["Undefined symbols: Foo"]
+        )
+        XCTAssertTrue(
+            BuildCoordinator.filteredLogEntries(entries, filter: .errors, searchText: "unused").isEmpty
+        )
+    }
+
     // MARK: - Build coordinator
 
     func testBuildWithoutBackendFailsHonestlyAndPersistsRecord() async throws {
