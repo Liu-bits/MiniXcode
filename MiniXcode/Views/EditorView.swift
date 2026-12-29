@@ -2499,11 +2499,16 @@ private struct CodeTextView: UIViewRepresentable {
     }
 
     private var typingAttributes: [NSAttributedString.Key: Any] {
-        [
+        let paragraph = NSMutableParagraphStyle()
+        let lineHeight = EditorMetrics.lineHeight(fontSize: fontSize)
+        paragraph.minimumLineHeight = lineHeight
+        paragraph.maximumLineHeight = lineHeight
+        return [
             .font: UIFont.monospacedSystemFont(
                 ofSize: fontSize, weight: .regular
             ),
             .foregroundColor: theme.plain.uiColor,
+            .paragraphStyle: paragraph,
         ]
     }
 
@@ -2530,43 +2535,89 @@ private struct CodeTextView: UIViewRepresentable {
             textView.selectedRange = clamped(selection, in: textView)
             return
         }
-        // Enumerating the highlighted runs covers the full range, so a
-        // separate full-range reset is unnecessary (it also cleared the
-        // paragraph style for a frame and caused visible flicker).
+        // Only touch colors and fonts. Keeping the existing paragraph
+        // style avoids invalidating layout for the whole document on each
+        // keystroke; new characters already inherit it via
+        // typingAttributes, so line height stays aligned with the gutter.
         storage.beginEditing()
         highlighted.enumerateAttributes(
             in: NSRange(location: 0, length: highlighted.length)
         ) { attributes, range, _ in
-            storage.setAttributes(attributes, range: range)
+            var changes: [NSAttributedString.Key: Any] = [:]
+            if let color = attributes[.foregroundColor] {
+                changes[.foregroundColor] = color
+            }
+            if let font = attributes[.font] {
+                changes[.font] = font
+            }
+            if let background = attributes[.backgroundColor] {
+                changes[.backgroundColor] = background
+            } else {
+                storage.removeAttribute(.backgroundColor, range: range)
+            }
+            storage.addAttributes(changes, range: range)
         }
         storage.endEditing()
     }
 
-    /// Fast path for cursor movement: only repaint the old/new current-line
-    /// background instead of re-running the whole highlighter.
-    private func applyCurrentLineChange(
-        in textView: UITextView, from old: Int?, to new: Int?
+    /// Fast path for cursor / search / bracket changes: repaint only the
+    /// affected background and bold-font ranges instead of re-running the
+    /// lexer and rewriting every attribute in the whole document.
+    private func applyOverlayChange(
+        in textView: UITextView, coordinator: Coordinator
     ) {
         let storage = textView.textStorage
         let text = textView.text ?? ""
         var touched: [NSRange] = []
-        for line in [old, new] {
-            if let line, let range = lineRange(for: line, in: text), range.length > 0 {
+        func addLine(_ line: Int?) {
+            if let line, let range = lineRange(for: line, in: text),
+               range.length > 0 {
                 touched.append(range)
             }
         }
-        guard !touched.isEmpty else { return }
-        storage.beginEditing()
-        for range in touched {
-            storage.removeAttribute(.backgroundColor, range: range)
+        addLine(coordinator.lastDisplayCurrentLine)
+        addLine(displayCurrentLine)
+        touched.append(contentsOf: coordinator.lastMatchRanges)
+        touched.append(contentsOf: matchRanges)
+        if let range = coordinator.lastActiveMatchRange { touched.append(range) }
+        if let range = activeMatchRange { touched.append(range) }
+        touched.append(contentsOf: coordinator.lastBracketRanges)
+        touched.append(contentsOf: bracketRanges)
+        if let range = coordinator.lastUnmatchedBracketRange {
+            touched.append(range)
         }
-        if let new, let range = lineRange(for: new, in: text), range.length > 0 {
+        if let range = unmatchedBracketRange { touched.append(range) }
+        guard !touched.isEmpty else { return }
+
+        let regularFont = UIFont.monospacedSystemFont(
+            ofSize: fontSize, weight: .regular
+        )
+        let boldFont = UIFont.monospacedSystemFont(
+            ofSize: fontSize, weight: .bold
+        )
+        storage.beginEditing()
+        for raw in touched {
+            if let safe = clamped(raw, in: textView), safe.length > 0 {
+                storage.removeAttribute(.backgroundColor, range: safe)
+            }
+        }
+        // Remove old bracket bold from ranges that are no longer brackets.
+        var oldBold = coordinator.lastBracketRanges
+        if let range = coordinator.lastUnmatchedBracketRange {
+            oldBold.append(range)
+        }
+        for raw in oldBold {
+            if let safe = clamped(raw, in: textView), safe.length > 0 {
+                storage.addAttribute(.font, value: regularFont, range: safe)
+            }
+        }
+        if let current = displayCurrentLine,
+           let range = lineRange(for: current, in: text),
+           range.length > 0 {
             storage.addAttribute(
                 .backgroundColor, value: theme.currentLine.uiColor, range: range
             )
         }
-        // Removing the old background may also have removed search/bracket
-        // overlays on those lines; re-apply them (they are few ranges).
         for range in matchRanges {
             if let safe = clamped(range, in: textView) {
                 storage.addAttribute(
@@ -2584,7 +2635,6 @@ private struct CodeTextView: UIViewRepresentable {
                 range: safe
             )
         }
-        let boldFont = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .bold)
         for range in bracketRanges {
             if let safe = clamped(range, in: textView) {
                 storage.addAttributes([
@@ -2634,8 +2684,7 @@ private struct CodeTextView: UIViewRepresentable {
             || coordinator.lastActiveMatchRange != activeMatchRange
             || coordinator.lastBracketRanges != bracketRanges
             || coordinator.lastUnmatchedBracketRange != unmatchedBracketRange
-        let needsFullHighlight =
-            needsTextSync || styleChanged || overlayChanged
+        let needsFullHighlight = needsTextSync || styleChanged
         if needsFullHighlight {
             // 显示文本换了（折叠/展开/外部改动）时选区按旧投影映射到
             // 源码再映射到新投影，光标不跳到无关位置；仅高亮变化时
@@ -2669,7 +2718,9 @@ private struct CodeTextView: UIViewRepresentable {
                     ofSize: fontSize, weight: .regular
                 )
             }
-            if needsTextSync {
+            if needsTextSync || styleChanged {
+                // Replacing attributed text resets paragraph style and font;
+                // do it only on real text/font/theme changes.
                 textView.attributedText = highlightedText()
             } else {
                 applyHighlight(highlightedText(), to: textView)
@@ -2678,12 +2729,9 @@ private struct CodeTextView: UIViewRepresentable {
             textView.selectedRange = clamped(selection, in: textView)
         } else {
             textView.backgroundColor = theme.background.uiColor
-            if coordinator.lastDisplayCurrentLine != displayCurrentLine {
-                applyCurrentLineChange(
-                    in: textView,
-                    from: coordinator.lastDisplayCurrentLine,
-                    to: displayCurrentLine
-                )
+            if overlayChanged
+                || coordinator.lastDisplayCurrentLine != displayCurrentLine {
+                applyOverlayChange(in: textView, coordinator: coordinator)
             }
         }
         coordinator.lastDisplayCurrentLine = displayCurrentLine
