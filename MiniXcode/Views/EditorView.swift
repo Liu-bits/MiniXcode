@@ -2210,7 +2210,14 @@ struct EditorView: View {
     // MARK: - 行号 + 断点槽 + 折叠箭头
 
     private var gutter: some View {
-        GeometryReader { proxy in
+        let totalLines = projection.lineCount
+        let gutterWidth = EditorMetrics.gutterWidth(
+            fontSize: effectiveEditorFontSize, lineCount: totalLines
+        )
+        let lineNumberWidth = EditorMetrics.lineNumberWidth(
+            fontSize: effectiveEditorFontSize, lineCount: totalLines
+        )
+        return GeometryReader { proxy in
             // 只建可见窗口内的行号行（上下各留缓冲，滚动时不露白）：
             // 千行文件此前每帧滚动都要重建全部行视图。窗口首行用
             // 顶部留白补齐它在全文中的位置，再整体按滚动偏移平移，
@@ -2240,7 +2247,9 @@ struct EditorView: View {
                     gutterRow(
                         line: line,
                         foldRegion: headRegions[line],
-                        isFolded: foldedHeads.contains(line)
+                        isFolded: foldedHeads.contains(line),
+                        gutterWidth: gutterWidth,
+                        lineNumberWidth: lineNumberWidth
                     )
                 }
             }
@@ -2250,15 +2259,19 @@ struct EditorView: View {
                     + CGFloat(visibleRows.lowerBound - 1) * lineHeight
             )
             .offset(y: -scrollOffsetY)
-            .frame(width: EditorMetrics.gutterWidth(fontSize: effectiveEditorFontSize), height: proxy.size.height, alignment: .top)
+            .frame(width: gutterWidth, height: proxy.size.height, alignment: .top)
             .clipped()
         }
-        .frame(width: EditorMetrics.gutterWidth(fontSize: effectiveEditorFontSize))
+        .frame(width: gutterWidth)
         .background(editorTheme.gutterColor.swiftUIColor)
     }
 
     private func gutterRow(
-        line: Int, foldRegion: EditorAssist.FoldRegion?, isFolded: Bool
+        line: Int,
+        foldRegion: EditorAssist.FoldRegion?,
+        isFolded: Bool,
+        gutterWidth: CGFloat,
+        lineNumberWidth: CGFloat
     ) -> some View {
         let hasBreakpoint = breakpointLines.contains(line)
         let isCurrent = currentLine == line
@@ -2318,14 +2331,20 @@ struct EditorView: View {
                     : (isCurrent || isPaused
                         ? editorTheme.plain.swiftUIColor
                         : editorTheme.gutterTextColor.swiftUIColor))
-                .frame(width: EditorMetrics.lineNumberWidth(fontSize: effectiveEditorFontSize), alignment: .trailing)
+                .frame(width: lineNumberWidth, alignment: .trailing)
         }
         .padding(.trailing, 6)
         .frame(
-            width: EditorMetrics.gutterWidth(fontSize: effectiveEditorFontSize),
+            width: gutterWidth,
             height: EditorMetrics.lineHeight(fontSize: effectiveEditorFontSize)
         )
-        .background(isPaused ? editorTheme.currentLine.swiftUIColor : Color.clear)
+        .background(
+            isPaused
+                ? editorTheme.currentLine.swiftUIColor
+                : (isCurrent
+                    ? editorTheme.currentLine.swiftUIColor.opacity(0.65)
+                    : Color.clear)
+        )
         .contentShape(Rectangle())
     }
 }
@@ -2344,13 +2363,16 @@ enum EditorMetrics {
 
     /// 行号列宽随字号缩放（13pt 时 30，与旧固定值一致），
     /// 动态字体放大后行号不再被截断。
-    static func lineNumberWidth(fontSize: Double) -> CGFloat {
-        max(30, CGFloat(fontSize) * 30 / 13)
+    static func lineNumberWidth(fontSize: Double, lineCount: Int = 1) -> CGFloat {
+        // 行号超过当前位数时自动加宽，四位数起不再被裁掉。
+        let digits = max(2, String(max(1, lineCount)).count)
+        let digitWidth = CGFloat(fontSize) * 7.8 / 13
+        return max(30, CGFloat(digits) * digitWidth + 10)
     }
 
-    static func gutterWidth(fontSize: Double) -> CGFloat {
+    static func gutterWidth(fontSize: Double, lineCount: Int = 1) -> CGFloat {
         // 折叠箭头 16 + 间距 2 + 断点槽 26 + 间距 2 + 行号列 + 尾边距 6。
-        52 + lineNumberWidth(fontSize: fontSize)
+        52 + lineNumberWidth(fontSize: fontSize, lineCount: lineCount)
     }
 
     /// 行号槽当前需要物化的行区间（1 起，闭区间）：与视口相交

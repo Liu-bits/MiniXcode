@@ -1769,7 +1769,7 @@ struct WorkspaceView: View {
             } label: {
                 Image(systemName: "stop.fill")
             }
-            .disabled(!store.buildState.isActive)
+            .disabled(!store.buildState.isActive && !store.debugger.state.isActive)
             .accessibilityLabel("停止")
 
             Menu {
@@ -1983,7 +1983,7 @@ private struct WorkspaceMoreActionsView: View {
                     } label: {
                         Label("停止", systemImage: "stop.fill")
                     }
-                    .disabled(!store.buildState.isActive)
+                    .disabled(!store.buildState.isActive && !store.debugger.state.isActive)
                     Button {
                         perform(onBuild)
                     } label: {
@@ -2172,15 +2172,26 @@ struct InspectorView: View {
                     LabeledContent("路径", value: file.relativePath.isEmpty ? "项目根" : file.relativePath)
                     LabeledContent("类型", value: file.isFolder ? "文件夹" : (file.fileExtension.isEmpty ? "文件" : ".\(file.fileExtension)"))
                     if !file.isFolder {
-                        LabeledContent("行数", value: "\(file.content.components(separatedBy: "\n").count)")
+                        LabeledContent("行数", value: "\(EditorSearch.lineCount(in: file.content))")
                         LabeledContent("断点", value: "\(store.breakpointLines(for: file).count) 个")
                         LabeledContent("状态", value: file.isDirty ? "未保存" : "已保存")
                     }
                 }
             } else {
                 Section {
-                    Text("未选择文件")
-                        .foregroundStyle(.secondary)
+                    VStack(spacing: 6) {
+                        Image(systemName: "doc.text")
+                            .font(.title2)
+                            .foregroundStyle(.tertiary)
+                        Text("未选择文件")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Text("在文件树中选择文件查看信息")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
                 }
             }
             if let project = store.currentProject {
@@ -2407,7 +2418,7 @@ struct InspectorView: View {
                 LabeledContent("IPA 产物", value: "\(store.build.artifacts.count) 个")
                 LabeledContent("Archive 归档", value: "\(store.build.archives.count) 个")
                 LabeledContent("运行目标", value: store.destination)
-                LabeledContent("后端", value: store.build.backendName)
+                LabeledContent("编译器", value: store.build.backendName)
                 Text(store.build.capabilities.detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
