@@ -387,7 +387,6 @@ struct WorkspaceView: View {
         .sheet(isPresented: $showMoreActions) {
             WorkspaceMoreActionsView(
                 store: store,
-                isSingleColumn: currentLayoutMode == .singleColumn,
                 isThreeColumn: currentLayoutMode == .threeColumn,
                 supportsMultipleScenes: supportsMultipleScenes,
                 onRun: {
@@ -1920,7 +1919,6 @@ struct WorkspaceView: View {
 /// 偶发点击无响应），动作前先关页再在主循环下一拍呈现目标页。
 private struct WorkspaceMoreActionsView: View {
     @ObservedObject var store: WorkspaceStore
-    var isSingleColumn: Bool
     var isThreeColumn: Bool
     var supportsMultipleScenes: Bool
     var onRun: () -> Void
