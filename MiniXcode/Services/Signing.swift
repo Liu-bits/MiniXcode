@@ -91,6 +91,7 @@ public enum SigningError: Error, Equatable, LocalizedError {
     case invalidCredentials
     case accountLocked
     case appSpecificPasswordRequired
+    case twoFactorRequired
     case rateLimited
     case serviceUnavailable
     case network(String)
@@ -104,6 +105,7 @@ public enum SigningError: Error, Equatable, LocalizedError {
     case appleError(code: Int?, message: String)
     case cancelled
     case invalidSlotDates
+    case materialStorageFailed(String)
 
     public var errorDescription: String? {
         switch self {
@@ -121,6 +123,8 @@ public enum SigningError: Error, Equatable, LocalizedError {
             return "这个 Apple ID 已被锁定或停用，请先在 Apple 官方渠道解锁账号后再试。"
         case .appSpecificPasswordRequired:
             return "这个 Apple ID 要求使用 App 专用密码；目前登录流程支持 Apple ID 登录密码加双重认证验证码。"
+        case .twoFactorRequired:
+            return "这个 Apple ID 已开启双重认证，请重新点「登录」并在弹出验证码输入后填写 6 位验证码。"
         case .rateLimited:
             return "请求过于频繁，Apple 暂时限制了登录或申请，请稍等几分钟再试。"
         case .serviceUnavailable:
@@ -128,8 +132,9 @@ public enum SigningError: Error, Equatable, LocalizedError {
         case .network(let detail):
             return "网络请求失败：\(detail)"
         case .anisetteUnavailable(let detail):
-            return "无法从 Anisette 服务获取设备请求头：\(detail)。"
-                + "登录需要这一步（请求不包含邮箱或密码）；可在「高级」里更换 Anisette 服务地址后重试。"
+            return "无法从 Anisette 服务获取登录所需的设备请求头：\(detail)。"
+                + "这一步不发送邮箱或密码。请先检查网络后重试；仍然失败时，打开「高级：导入已有证书」检查或更换 Anisette 服务地址，"
+                + "也可以在那里手动导入已有证书和描述文件，不使用在线登录。"
         case .protocolUnsupported(let detail):
             return "Apple 返回了当前版本无法处理的响应：\(detail)"
         case .noTeams:
@@ -141,8 +146,10 @@ public enum SigningError: Error, Equatable, LocalizedError {
         case .deviceRegistrationFailed(let detail):
             return "测试设备登记失败：\(detail)"
         case .provisioningProfileFailed(let detail):
-            return "描述文件下载失败：\(detail)。如果这是第一次用这个账号，通常是因为账号下还没有登记任何测试设备："
-                + "请在「高级」里填写这台 iPhone 的 UDID，或先在 Xcode 里用同一 Apple ID 登录一次（会自动登记设备）。"
+            return "描述文件下载失败：\(detail)。如果这是第一次用这个账号，通常是因为账号下还没有登记任何测试设备。"
+                + "下一步（二选一）：① 用数据线把 iPhone 连到电脑，在 Finder（macOS 10.15 及以上）或 iTunes（Windows）里点设备图标，"
+                + "点一下序列号/UDID 那一行即可复制 UDID，然后回到「工具链 → 签名 → 高级：导入已有证书」把 UDID 填进「测试设备 UDID」并点「保存高级设置」，再重新登录；"
+                + "② 或在电脑的 Xcode 里用同一个 Apple ID 登录一次并连接这台 iPhone（Xcode 会自动登记设备），然后回到这里重新登录。"
         case .appleError(let code, let message):
             if let code {
                 return "Apple 返回错误（\(code)）：\(message)"
@@ -152,6 +159,8 @@ public enum SigningError: Error, Equatable, LocalizedError {
             return "已取消登录。"
         case .invalidSlotDates:
             return "到期时间早于签发时间"
+        case .materialStorageFailed(let detail):
+            return "证书和描述文件已从 Apple 取回，但保存到本机失败：\(detail)"
         }
     }
 }
@@ -323,6 +332,35 @@ public struct SigningProvisionedMaterials: Equatable {
     }
 }
 
+/// 自动申请成功时用来一次性更新多个签名槽位的参数。
+public struct SigningSlotInstall {
+    public var kind: SigningSlotKind
+    public var displayName: String
+    public var fileName: String?
+    public var bundleIdentifier: String?
+    public var teamID: String?
+    public var issuedAt: Date?
+    public var expiresAt: Date?
+
+    public init(
+        kind: SigningSlotKind,
+        displayName: String,
+        fileName: String? = nil,
+        bundleIdentifier: String? = nil,
+        teamID: String? = nil,
+        issuedAt: Date? = nil,
+        expiresAt: Date? = nil
+    ) {
+        self.kind = kind
+        self.displayName = displayName
+        self.fileName = fileName
+        self.bundleIdentifier = bundleIdentifier
+        self.teamID = teamID
+        self.issuedAt = issuedAt
+        self.expiresAt = expiresAt
+    }
+}
+
 /// Apple ID 登录状态 + 自动申请证书/描述文件 + 槽位与 7 天续签提醒。
 ///
 /// 真实范围：
@@ -358,12 +396,13 @@ public final class SigningManager: ObservableObject {
         "用 Apple ID 邮箱和密码登录后，App 会向 Apple 申请开发证书和描述文件并装入签名槽位。"
             + "密码只用于本次登录，不写入日志；只有勾选「记住登录」才存入本机 Keychain。"
             + "Anisette 只从你配置的服务获取设备请求头（请求不含邮箱或密码）。"
+            + "免费 Apple ID 账号下已有旧开发证书且达到证书数量上限时，会先吊销旧证书再申请新证书；登录前界面有提示。"
             + "也可以从「高级：导入已有证书」手动导入证书和描述文件。"
     }
 
     /// 自动申请成功后由 WorkspaceStore 落盘：写证书/描述文件到 Signing/ 并把
-    /// 证书私钥存入 Keychain。
-    public var onProvisionedMaterials: ((SigningProvisionedMaterials) -> Void)?
+    /// 证书私钥存入 Keychain。返回 false 表示落盘失败，登录按失败处理并回滚槽位。
+    public var onProvisionedMaterials: ((SigningProvisionedMaterials) -> Bool)?
 
     private let backend: AppleIDAuthBackend
     private let secretStore: SecretStore
@@ -475,7 +514,10 @@ public final class SigningManager: ObservableObject {
               let email = pendingEmail,
               let password = pendingPassword,
               let serverURL = pendingAnisetteServerURL else {
-            return fail(.invalidVerificationCode)
+            // 没有待验证的登录流程（例如已取消或已用导入材料建立会话）：
+            // 只报错，不改写当前登录状态。
+            verificationError = SigningError.invalidVerificationCode.localizedDescription
+            return .failure(.invalidVerificationCode)
         }
         let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count == 6, trimmed.allSatisfy({ $0.isNumber }) else {
@@ -513,7 +555,7 @@ public final class SigningManager: ObservableObject {
 
     /// 取消正在进行的登录/验证码/材料申请。内存里的密码立即清空，in-flight 结果丢弃。
     public func cancelSignIn() {
-        guard loginState.isBusy else { return }
+        guard loginState.isBusy || pendingPassword != nil || pendingTwoFactor != nil else { return }
         loginGeneration += 1
         clearPendingSecrets()
         pendingTwoFactor = nil
@@ -538,6 +580,11 @@ public final class SigningManager: ObservableObject {
         teamID: String?,
         isPaidDeveloper: Bool
     ) {
+        // 导入材料建立的本地会话：丢弃尚未完成的在线登录与内存密码。
+        loginGeneration += 1
+        clearPendingSecrets()
+        pendingTwoFactor = nil
+        verificationError = nil
         loginState = .signedIn(
             email: email,
             teamID: teamID,
@@ -554,6 +601,10 @@ public final class SigningManager: ObservableObject {
     /// 本地导入的材料已齐全但证书/描述文件过期：明确告诉用户要更新，
     /// 不把过期材料显示成“已就绪”。
     public func recordExpiredSession(email: String) {
+        loginGeneration += 1
+        clearPendingSecrets()
+        pendingTwoFactor = nil
+        verificationError = nil
         loginState = .sessionExpired(email: email)
     }
 
@@ -652,28 +703,29 @@ public final class SigningManager: ObservableObject {
             let now = Date()
             let certificateFileName = "apple-development-\(team.id).cer"
             let profileFileName = "minixcode-\(bundleID).mobileprovision"
-            let certificateResult = installSlot(
-                kind: .certificate,
-                displayName: parsedCertificate.commonName ?? "Apple Development 证书",
-                fileName: certificateFileName,
-                bundleIdentifier: nil,
-                teamID: parsedCertificate.organizationalUnit ?? team.id,
-                issuedAt: parsedCertificate.notBefore ?? now,
-                expiresAt: parsedCertificate.notAfter
-            )
-            if case .failure(let error) = certificateResult {
-                return fail(error)
-            }
-            let profileResult = installSlot(
-                kind: .provisioningProfile,
-                displayName: parsedProfile.name,
-                fileName: profileFileName,
-                bundleIdentifier: parsedProfile.bundleIdentifier ?? bundleID,
-                teamID: parsedProfile.teamID ?? team.id,
-                issuedAt: parsedProfile.createdAt ?? now,
-                expiresAt: parsedProfile.expiresAt
-            )
-            if case .failure(let error) = profileResult {
+            // 两个槽位要么一起更新，要么都不动；日期校验失败时不会留下单个槽位。
+            let previousSlots = slots
+            let installResult = installSlotsAtomically([
+                SigningSlotInstall(
+                    kind: .certificate,
+                    displayName: parsedCertificate.commonName ?? "Apple Development 证书",
+                    fileName: certificateFileName,
+                    bundleIdentifier: nil,
+                    teamID: parsedCertificate.organizationalUnit ?? team.id,
+                    issuedAt: parsedCertificate.notBefore ?? now,
+                    expiresAt: parsedCertificate.notAfter
+                ),
+                SigningSlotInstall(
+                    kind: .provisioningProfile,
+                    displayName: parsedProfile.name,
+                    fileName: profileFileName,
+                    bundleIdentifier: parsedProfile.bundleIdentifier ?? bundleID,
+                    teamID: parsedProfile.teamID ?? team.id,
+                    issuedAt: parsedProfile.createdAt ?? now,
+                    expiresAt: parsedProfile.expiresAt
+                ),
+            ])
+            if case .failure(let error) = installResult {
                 return fail(error)
             }
 
@@ -689,7 +741,14 @@ public final class SigningManager: ObservableObject {
                 bundleIdentifier: bundleID,
                 isPaidDeveloper: isPaid
             )
-            onProvisionedMaterials?(materials)
+            // 沙盒文件或私钥 Keychain 写入失败时回滚槽位，不假装签名材料已就绪。
+            let stored = onProvisionedMaterials?(materials) ?? true
+            if !stored {
+                restoreSlots(previousSlots)
+                return fail(.materialStorageFailed(
+                    "可能是存储空间不足或 Keychain 不可用，请检查后重试。"
+                ))
+            }
 
             if pendingRememberMe, let email = pendingEmail, let password = pendingPassword {
                 _ = saveRememberedLogin(RememberedLogin(email: email, password: password))
@@ -817,6 +876,49 @@ public final class SigningManager: ObservableObject {
         )
         replace(slot)
         return .success(slot)
+    }
+
+    /// 自动申请成功时一次性更新多个槽位：任一日期无效则全部不更新，
+    /// 避免只装入了证书、描述文件失败留下半成品。
+    @discardableResult
+    public func installSlotsAtomically(
+        _ installs: [SigningSlotInstall]
+    ) -> Result<[SigningSlot], SigningError> {
+        for item in installs {
+            if let issuedAt = item.issuedAt, let expiresAt = item.expiresAt,
+               expiresAt < issuedAt {
+                return .failure(.invalidSlotDates)
+            }
+        }
+        var updated = slots
+        var created: [SigningSlot] = []
+        for item in installs {
+            let slot = SigningSlot(
+                kind: item.kind,
+                displayName: item.displayName,
+                fileName: item.fileName,
+                bundleIdentifier: item.bundleIdentifier,
+                teamID: item.teamID,
+                issuedAt: item.issuedAt,
+                expiresAt: item.expiresAt,
+                isInstalled: true
+            )
+            if let index = updated.firstIndex(where: { $0.kind == slot.kind }) {
+                updated[index] = slot
+            } else {
+                updated.append(slot)
+            }
+            created.append(slot)
+        }
+        slots = updated
+        return .success(created)
+    }
+
+    /// 落盘失败时恢复安装前的槽位。
+    public func restoreSlots(_ previous: [SigningSlot]) {
+        slots = SigningSlotKind.allCases.map { kind in
+            previous.first { $0.kind == kind } ?? .empty(kind)
+        }
     }
 
     public func clearSlot(kind: SigningSlotKind) {

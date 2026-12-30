@@ -29,7 +29,7 @@ public struct KeychainSecretStore: SecretStore {
     @discardableResult
     public func save(_ data: Data, service: String, account: String) -> Bool {
         let query = baseQuery(service: service, account: account)
-        SecItemDelete(query as CFDictionary)
+        _ = SecItemDelete(query as CFDictionary)
         var attributes = query
         attributes[kSecValueData as String] = data
         // 仅本机、首次解锁后可读，不随备份迁移到其他设备。
@@ -49,7 +49,7 @@ public struct KeychainSecretStore: SecretStore {
     }
 
     public func delete(service: String, account: String) {
-        SecItemDelete(baseQuery(service: service, account: account) as CFDictionary)
+        _ = SecItemDelete(baseQuery(service: service, account: account) as CFDictionary)
     }
 }
 

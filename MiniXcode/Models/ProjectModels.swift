@@ -407,7 +407,7 @@ final class WorkspaceStore: ObservableObject {
         self.toolchainRoot = toolchainRoot
         self.archiveSlots = Self.restoredSlots(under: toolchainRoot)
         signingManager.onProvisionedMaterials = { [weak self] materials in
-            self?.storeProvisionedMaterials(materials)
+            self?.storeProvisionedMaterials(materials) ?? false
         }
         loadSigningSettings()
         loadSigningSlots()
@@ -2865,8 +2865,8 @@ final class WorkspaceStore: ObservableObject {
     }
 
     /// 自动申请成功：证书/描述文件写入沙盒 Signing/，私钥（不是 Apple ID 密码）
-    /// 存入 Keychain。
-    private func storeProvisionedMaterials(_ materials: SigningProvisionedMaterials) {
+    /// 存入 Keychain。任一步失败返回 false，由 SigningManager 回滚槽位并报告失败。
+    private func storeProvisionedMaterials(_ materials: SigningProvisionedMaterials) -> Bool {
         do {
             try FileManager.default.createDirectory(
                 at: signingFilesDirectory, withIntermediateDirectories: true
@@ -2879,6 +2879,7 @@ final class WorkspaceStore: ObservableObject {
             try materials.profileData.write(to: profileURL, options: [.atomic])
         } catch {
             log(.warning, "自动申请的签名材料写入沙盒失败：\(error.localizedDescription)")
+            return false
         }
         let keySaved = KeychainSecretStore().save(
             materials.privateKeyData,
@@ -2887,9 +2888,10 @@ final class WorkspaceStore: ObservableObject {
         )
         if keySaved {
             log(.info, "开发证书、描述文件已存入 App 沙盒，证书私钥已存入 Keychain。")
-        } else {
-            log(.warning, "证书私钥写入 Keychain 失败，后续签名可能无法使用这张证书。")
+            return true
         }
+        log(.warning, "证书私钥写入 Keychain 失败，本次登录按失败处理。")
+        return false
     }
 
     static let signingPrivateKeyService = "com.minixcode.signing.privatekey"
@@ -3489,7 +3491,7 @@ final class WorkspaceStore: ObservableObject {
             installedAt: ready ? Date() : nil,
             notes: ready
                 ? "证书与描述文件已导入签名管理器"
-                : "在「工具链」页签名区导入证书与描述文件"
+                : "在「工具链」页签名区用 Apple ID 登录，或导入证书与描述文件"
         )
         archiveSlots = ArchiveSlotCatalog.applying(slot, to: archiveSlots)
         saveManifest()

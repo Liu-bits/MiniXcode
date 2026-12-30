@@ -340,7 +340,7 @@ struct SRPBigUInt: Equatable {
 //   "s2k,s2k_fo" + "|" + sp + "|" + spd + "|" + sc + "|"；
 // - PBKDF2-HMAC-SHA256，s2k 用 SHA256(password) 原始字节，
 //   s2k_fo 用 SHA256(password) 的小写十六进制字符串；
-// - 解密 spd 使用 AES-128-CBC/PKCS7，key = HMAC-SHA256(K, "extra data key:")，
+// - 解密 spd 使用 AES-256-CBC/PKCS7（32 字节 key），key = HMAC-SHA256(K, "extra data key:")，
 //   iv = HMAC-SHA256(K, "extra data iv:") 前 16 字节。
 
 enum SRPError: Error, Equatable {

@@ -31,8 +31,9 @@ import Security
 // - iOS 禁止 App 读取本机 UDID。若 Apple 账号下还没有登记任何设备，
 //   开发描述文件无法生成；此时需要用户填写 UDID（「高级」选项）或在
 //   Xcode 里先登录一次，错误提示会明确说明。
-// - 免费 Apple ID 账号下若已有旧开发证书，App 无法取得旧证书私钥，
-//   自动流程会先吊销旧开发证书再申请新证书（界面与日志会说明）。
+// - 免费 Apple ID 账号下若已有旧开发证书，App 无法取得旧证书私钥。
+//   自动流程先直接申请新证书；只有达到免费证书数量上限（3250）时，才吊销旧
+//   开发证书并重试一次。登录按钮上方给出橙色警告，说明失败风险。
 
 // MARK: - 模型
 
@@ -976,17 +977,7 @@ public struct AppleIDAuthService: AppleIDAuthBackend {
         team: AppleIDTeam,
         machineName: String
     ) async throws -> AppleIDCertificateResult {
-        let existing = try await fetchDevelopmentCertificateIDs(
-            session: session, team: team
-        )
-        if team.isFree, !existing.isEmpty {
-            // 免费账号证书数量有限，旧证书私钥不在本机：吊销后重新申请。
-            for identifier in existing {
-                _ = try? await deleteCertificate(
-                    identifier: identifier, session: session, team: team
-                )
-            }
-        }
+        // 先生成本机密钥与 CSR：本地生成失败时不会动账号里的旧证书。
         let generated: AppleIDCSRKeypair
         do {
             generated = try AppleIDCSR.generate()
@@ -1004,32 +995,87 @@ public struct AppleIDAuthService: AppleIDAuthBackend {
                 ],
             ],
         ]
+        // 先直接申请，不吊销旧证书。只有免费账号达到证书数量上限（3250）时，
+        // 才吊销旧开发证书并重试一次；付费账号或仍有名额时不会动旧证书。
         do {
-            let (status, json) = try await sendJSONAPI(
-                method: "POST",
-                path: "certificates",
-                body: body,
-                session: session,
-                teamID: team.id
+            return try await createCertificate(
+                body: body, generated: generated,
+                session: session, team: team, machineName: machineName
             )
-            guard (200..<300).contains(status),
-                  let data = json["data"] as? [String: Any],
-                  let identifier = data["id"] as? String,
-                  let attributes = data["attributes"] as? [String: Any],
-                  let certificateString = attributes["certificateContent"] as? String,
-                  let certificateData = Data(base64Encoded: certificateString) else {
+        } catch let firstError as AppleIDAPIError {
+            guard team.isFree, Self.isCertificateLimitError(firstError) else {
+                throw mapCertificateError(firstError)
+            }
+            let existing = try await fetchDevelopmentCertificateIDs(
+                session: session, team: team
+            )
+            guard !existing.isEmpty else {
+                throw mapCertificateError(firstError)
+            }
+            for identifier in existing {
+                do {
+                    try await deleteCertificate(
+                        identifier: identifier, session: session, team: team
+                    )
+                } catch let error as AppleIDAPIError {
+                    throw SigningError.certificateIssuanceFailed(
+                        "达到免费账号证书数量上限，但无法吊销旧开发证书：\(mapCertificateError(error).localizedDescription)"
+                    )
+                }
+            }
+            do {
+                return try await createCertificate(
+                    body: body, generated: generated,
+                    session: session, team: team, machineName: machineName
+                )
+            } catch let retryError as AppleIDAPIError {
                 throw SigningError.certificateIssuanceFailed(
-                    "Apple 响应里没有证书内容（data.attributes.certificateContent）"
+                    "旧开发证书已被吊销，但新证书申请失败：\(mapCertificateError(retryError).localizedDescription)"
                 )
             }
-            return AppleIDCertificateResult(
-                identifier: identifier,
-                certificateData: certificateData,
-                privateKeyData: generated.privateKeyPKCS1,
-                machineName: machineName
+        }
+    }
+
+    private func createCertificate(
+        body: [String: Any],
+        generated: AppleIDCSRKeypair,
+        session: AppleIDServiceSession,
+        team: AppleIDTeam,
+        machineName: String
+    ) async throws -> AppleIDCertificateResult {
+        let (status, json) = try await sendJSONAPI(
+            method: "POST",
+            path: "certificates",
+            body: body,
+            session: session,
+            teamID: team.id
+        )
+        guard (200..<300).contains(status),
+              let data = json["data"] as? [String: Any],
+              let identifier = data["id"] as? String,
+              let attributes = data["attributes"] as? [String: Any],
+              let certificateString = attributes["certificateContent"] as? String,
+              let certificateData = Data(base64Encoded: certificateString) else {
+            throw SigningError.certificateIssuanceFailed(
+                "Apple 响应里没有证书内容（data.attributes.certificateContent）"
             )
-        } catch let error as AppleIDAPIError {
-            throw mapCertificateError(error)
+        }
+        return AppleIDCertificateResult(
+            identifier: identifier,
+            certificateData: certificateData,
+            privateKeyData: generated.privateKeyPKCS1,
+            machineName: machineName
+        )
+    }
+
+    private static func isCertificateLimitError(_ error: AppleIDAPIError) -> Bool {
+        switch error {
+        case .resultCode(let code, let message):
+            return code == 3250 || message.contains("3250")
+        case .http(_, let message):
+            return message.contains("3250")
+        case .decode, .transport:
+            return false
         }
     }
 
@@ -1039,7 +1085,8 @@ public struct AppleIDAuthService: AppleIDAuthBackend {
             if code == 3250 {
                 return .certificateIssuanceFailed(
                     "Apple 拒绝了证书请求（3250）：\(message)。"
-                        + "免费账号证书数量有限，请稍后重试或在 Apple Developer 账号里吊销旧开发证书。"
+                        + "免费账号证书数量有限；如果旧证书已被吊销，请再次点「登录」重新申请，"
+                        + "或在 Apple Developer 账号里吊销旧开发证书。"
                 )
             }
             return .certificateIssuanceFailed("\(message)（代码 \(code)）")
@@ -1676,16 +1723,18 @@ enum AppleIDCSR {
             throw AppleIDCSRError.publicKeyExportFailed
         }
         var exportError: Unmanaged<CFError>?
-        guard let publicKeyData = SecKeyCopyExternalRepresentation(
+        guard let publicKeyCF = SecKeyCopyExternalRepresentation(
             publicKey, &exportError
-        ) as Data? else {
+        ) else {
             throw AppleIDCSRError.publicKeyExportFailed
         }
-        guard let privateKeyData = SecKeyCopyExternalRepresentation(
+        let publicKeyData = publicKeyCF as Data
+        guard let privateKeyCF = SecKeyCopyExternalRepresentation(
             privateKey, &exportError
-        ) as Data? else {
+        ) else {
             throw AppleIDCSRError.privateKeyExportFailed
         }
+        let privateKeyData = privateKeyCF as Data
 
         let subject = derSequence(
             derSet(derSequence(

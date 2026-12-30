@@ -299,6 +299,14 @@ struct SlotsView: View {
                         signingMessage = "已取消记住登录，并从 Keychain 删除了保存的密码。"
                     }
                 }
+            if store.currentProject == nil {
+                Text("还没有打开项目：请先创建或打开一个项目，登录后会自动为它的 Bundle ID 申请描述文件。")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            Text("注意：免费 Apple ID 账号下如果已有旧开发证书，点「登录」后会先直接申请新证书；只有账号达到免费证书数量上限时，App 才会先吊销旧开发证书再申请新证书（旧证书的私钥不在本机，无法保留）。如果吊销后申请失败（例如网络中断），旧证书会失效；可以再次点「登录」重新申请，或改用付费开发者账号，或在下方「高级：导入已有证书」手动导入已有证书和描述文件。")
+                .font(.caption2)
+                .foregroundStyle(.orange)
             Button {
                 startSigning()
             } label: {
@@ -315,11 +323,6 @@ struct SlotsView: View {
                     || appleIDEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     || appleIDPassword.isEmpty
             )
-            if store.currentProject == nil {
-                Text("还没有打开项目：请先创建或打开一个项目，登录后会自动为它的 Bundle ID 申请描述文件。")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
             Text("密码只用于本次 Apple 登录请求，不写入日志，也不会上传到 Apple 之外的任何服务器。默认不保存；只有打开上面的「记住登录」才会存入本机 Keychain。")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
@@ -330,13 +333,14 @@ struct SlotsView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("双重认证验证码")
                 .font(.subheadline.weight(.medium))
-            Text("Apple 已向\(twoFactorDestinationText)发送验证码。请查看受信任设备，输入 6 位数字验证码。")
+            Text("Apple 已向你的\(twoFactorDestinationText)发送 6 位验证码。请查看后输入看到的 6 位数字验证码。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             HStack {
                 TextField("6 位验证码", text: $verificationCode)
                     .keyboardType(.numberPad)
                     .textContentType(.oneTimeCode)
+                    .disabled(isVerifyingCode)
                     .onChange(of: verificationCode) { newValue in
                         verificationCode = String(newValue.filter(\.isNumber).prefix(6))
                     }
@@ -344,7 +348,7 @@ struct SlotsView: View {
                     submitVerificationCode()
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(verificationCode.count != 6)
+                .disabled(verificationCode.count != 6 || isVerifyingCode)
             }
             if let error = store.signingManager.verificationError {
                 Text(error)
@@ -382,6 +386,11 @@ struct SlotsView: View {
         .font(.caption)
     }
 
+    private var isVerifyingCode: Bool {
+        if case .signingIn(_, _) = store.signingManager.loginState { return true }
+        return false
+    }
+
     private var twoFactorDestinationText: String {
         guard let pending = store.signingManager.pendingTwoFactor else {
             return "受信任设备"
@@ -414,10 +423,13 @@ struct SlotsView: View {
                     .keyboardType(.URL)
                 Text("测试设备 UDID（可选）")
                     .font(.caption.weight(.medium))
-                TextField("账号下还没有登记任何设备时填写", text: $advancedUDID)
+                TextField("这台 iPhone 的 UDID（账号下没有设备时填写）", text: $advancedUDID)
                     .font(.caption)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                Text("UDID 是什么：这台 iPhone/iPad 的唯一编号。怎么找：用数据线连到电脑，在 Finder（macOS 10.15 及以上）或 iTunes（Windows）里点设备图标，再点序列号/UDID 那一行即可复制。也可以先在电脑 Xcode 里用同一 Apple ID 登录一次并连接这台设备，Xcode 会自动登记。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
                 Button("保存高级设置") {
                     store.updateSigningSettings(
                         anisetteServerURL: advancedAnisetteURL,
@@ -429,7 +441,7 @@ struct SlotsView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                Text("Anisette 只提供设备请求头，不接收邮箱或密码；默认使用 https://ani.sidestore.io。iOS 不允许 App 读取本机 UDID：如果账号下没有登记过设备，描述文件会下载失败，此时需要在这里填 UDID，或先在 Xcode 里用同一 Apple ID 登录一次。\n免费 Apple ID 账号下已有旧开发证书时，App 取不到旧证书私钥，会先吊销旧开发证书再申请新证书。登录只支持 Apple ID 登录密码加双重认证验证码。")
+                Text("Anisette 服务只提供 Apple 登录需要的设备请求头（GET 请求，不包含邮箱或密码），默认使用 https://ani.sidestore.io。如果提示无法获取设备请求头：先确认手机能上网再重试；仍失败可在这里换一个可用的 Anisette 服务地址并保存，或改用上面的「导入已有证书」不走在线登录。\n登录只支持 Apple ID 登录密码加双重认证验证码，不支持 App 专用密码。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }

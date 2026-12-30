@@ -60,7 +60,10 @@ final class SigningLoginTests: XCTestCase {
         let (manager, backend, secrets) = makeSUT()
         try configureHappyMaterials(backend)
         var provisioned: SigningProvisionedMaterials?
-        manager.onProvisionedMaterials = { provisioned = $0 }
+        manager.onProvisionedMaterials = {
+            provisioned = $0
+            return true
+        }
 
         let result = await manager.signIn(
             email: "Dev@Example.com",
@@ -379,16 +382,21 @@ final class SigningLoginTests: XCTestCase {
             AppleIDErrorMapper.mapAppleError(code: -1, message: "Something"),
             .appleError(code: -1, message: "Something")
         )
+        XCTAssertEqual(
+            AppleIDErrorMapper.mapAppleError(code: nil, message: "Two-factor authentication required"),
+            .twoFactorRequired
+        )
 
         let errors: [SigningError] = [
             .invalidEmail, .emptyPassword, .invalidBundleIdentifier("x"),
             .invalidVerificationCode, .invalidCredentials, .accountLocked,
-            .appSpecificPasswordRequired, .rateLimited, .serviceUnavailable,
+            .appSpecificPasswordRequired, .twoFactorRequired, .rateLimited,
+            .serviceUnavailable,
             .network("超时"), .anisetteUnavailable("超时"),
             .protocolUnsupported("响应异常"), .noTeams,
             .certificateIssuanceFailed("拒绝"), .appIDFailed("冲突"),
             .deviceRegistrationFailed("UDID"), .provisioningProfileFailed("无设备"),
-            .cancelled,
+            .cancelled, .materialStorageFailed("磁盘已满"),
         ]
         for error in errors {
             XCTAssertFalse(error.localizedDescription.isEmpty)
@@ -439,6 +447,7 @@ final class SigningLoginTests: XCTestCase {
         }
         XCTAssertFalse(manager.loginState.isSignedIn)
         XCTAssertFalse(backend.calls.contains("ensureAppID"))
+        XCTAssertTrue(manager.slots.allSatisfy { !$0.isInstalled })
 
         // 描述文件失败（例如账号下没有登记设备）：明确失败，不假装就绪。
         backend.certificateError = nil
@@ -454,6 +463,8 @@ final class SigningLoginTests: XCTestCase {
         }
         XCTAssertFalse(manager.loginState.isSignedIn)
         XCTAssertTrue(backend.calls.contains("downloadProvisioningProfile"))
+        // 描述文件失败时不得留下已装入的证书槽位（不能有半成品）。
+        XCTAssertTrue(manager.slots.allSatisfy { !$0.isInstalled })
         XCTAssertFalse(
             manager.loginState.displayText.contains("已就绪")
         )
@@ -461,6 +472,81 @@ final class SigningLoginTests: XCTestCase {
             service: SigningManager.rememberedLoginService,
             account: "credentials"
         ))
+    }
+
+    func testExternalImportedSessionClearsPendingTwoFactorAndPassword() async {
+        let (manager, backend, _) = makeSUT()
+        backend.authenticateHandler = { _, _, _ in .twoFactorRequired(self.makePending()) }
+        let first = await manager.signIn(
+            email: "dev@example.com",
+            password: "pw-pending",
+            anisetteServerURL: Self.server,
+            bundleIdentifier: "com.example.demo"
+        )
+        guard case .success = first else { return XCTFail("expected awaiting 2FA") }
+        XCTAssertTrue(manager.loginState.isAwaitingTwoFactor)
+
+        // 等待验证码期间导入了本地材料：丢弃在途登录，内存密码与待验证上下文清空。
+        manager.recordExternallyVerifiedSession(
+            email: "imported", teamID: "TEAM123", isPaidDeveloper: false
+        )
+        XCTAssertTrue(manager.loginState.isSignedIn)
+        XCTAssertNil(manager.pendingTwoFactor)
+        let submit = await manager.submitVerificationCode("123456")
+        guard case .failure(.invalidVerificationCode) = submit else {
+            return XCTFail("expected invalidVerificationCode, got \(submit)")
+        }
+        XCTAssertTrue(backend.capturedCodes.isEmpty)
+        XCTAssertTrue(manager.loginState.isSignedIn)
+    }
+
+    func testStorageFailureRollsBackSlotsAndDoesNotRememberPassword() async throws {
+        let (manager, backend, secrets) = makeSUT()
+        try configureHappyMaterials(backend)
+        var storageAttempts = 0
+        manager.onProvisionedMaterials = { _ in
+            storageAttempts += 1
+            return false
+        }
+        let result = await manager.signIn(
+            email: "dev@example.com",
+            password: "pw-storage",
+            rememberMe: true,
+            anisetteServerURL: Self.server,
+            bundleIdentifier: "com.example.demo"
+        )
+        guard case .failure(.materialStorageFailed(_)) = result else {
+            return XCTFail("expected materialStorageFailed, got \(result)")
+        }
+        XCTAssertEqual(storageAttempts, 1)
+        XCTAssertFalse(manager.loginState.isSignedIn)
+        XCTAssertTrue(manager.slots.allSatisfy { !$0.isInstalled })
+        // 落盘失败不能写「记住登录」。
+        XCTAssertEqual(secrets.saveCount, 0)
+        XCTAssertNil(manager.loadRememberedLogin())
+    }
+
+    func testAtomicSlotInstallRejectsHalfInstall() {
+        let manager = SigningManager()
+        let now = Date()
+        let result = manager.installSlotsAtomically([
+            SigningSlotInstall(
+                kind: .certificate,
+                displayName: "Cert",
+                issuedAt: now,
+                expiresAt: now.addingTimeInterval(3600)
+            ),
+            SigningSlotInstall(
+                kind: .provisioningProfile,
+                displayName: "Profile",
+                issuedAt: now,
+                expiresAt: now.addingTimeInterval(-3600)
+            ),
+        ])
+        guard case .failure(.invalidSlotDates) = result else {
+            return XCTFail("expected invalidSlotDates, got \(result)")
+        }
+        XCTAssertTrue(manager.slots.allSatisfy { !$0.isInstalled })
     }
 
     func testInvalidEmailEmptyPasswordAndInvalidBundleIDAreRejectedBeforeBackend() async {
