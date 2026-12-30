@@ -405,7 +405,7 @@ final class SigningLoginTests: XCTestCase {
             SigningError.provisioningProfileFailed("x").localizedDescription.contains("UDID")
         )
         XCTAssertTrue(
-            SigningError.anisetteUnavailable("x").localizedDescription.contains("不包含邮箱或密码")
+            SigningError.anisetteUnavailable("x").localizedDescription.contains("不发送邮箱或密码")
         )
     }
 
