@@ -1,5 +1,6 @@
 import XCTest
 import CryptoKit
+import Compression
 import Foundation
 @testable import MiniXcode
 
@@ -171,13 +172,14 @@ final class XcodeArchiveExtractionTests: XCTestCase {
         return out
     }
 
-    /// 3.5 MB 非 SDK 文件在前，SDK 文件分布在中间和最后（归档后段）。
-    private func makeSyntheticAAPayload() -> Data {
+    /// 默认 3.5 MB 非 SDK 文件在前，SDK 文件分布在中间和最后（归档后段）。
+    /// bigFileSize 可缩小以配合内嵌 XZ 夹具测试。
+    private func makeSyntheticAAPayload(bigFileSize: Int = 3_500_000) -> Data {
         var payload = Data()
         payload.append(makeAAEntry(
             path: "Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/Resources/big.bin",
             type: "F",
-            data: makePatternData(count: 3_500_000)
+            data: makePatternData(count: bigFileSize)
         ))
         payload.append(makeAAEntry(
             path: "Xcode.app/Contents/Developer/Applications/Xcode.app/Contents/Info.plist",
@@ -229,7 +231,9 @@ final class XcodeArchiveExtractionTests: XCTestCase {
         innerPayload: Data,
         segmentSize: UInt32 = 1_048_576,
         checksumMode: UInt8 = 2,
-        corruptPayloadByte: Bool = false
+        corruptPayloadByte: Bool = false,
+        compression: Character = "-",
+        transform: ((Data) -> Data)? = nil
     ) -> Data {
         var segments: [Data] = []
         let strideSize = Int(segmentSize)
@@ -239,6 +243,15 @@ final class XcodeArchiveExtractionTests: XCTestCase {
             segments.append(Data(innerPayload[cursor..<end]))
             cursor = end
         }
+        let storedSegments: [Data] = segments.enumerated().map { index, original in
+            var stored = transform?(original) ?? original
+            if corruptPayloadByte, index == segments.count - 1, !stored.isEmpty {
+                let last = stored.count - 1
+                stored[last] = stored[last] ^ 0xFF
+            }
+            return stored
+        }
+        let totalStored = storedSegments.reduce(0) { $0 + $1.count }
         let checksumLength = checksumMode == 2 ? 32 : (checksumMode == 1 ? 8 : 0)
         let entrySize = 8 + checksumLength
         let perCluster = max(4, segments.count)
@@ -249,16 +262,17 @@ final class XcodeArchiveExtractionTests: XCTestCase {
         var file = Data(count: payloadOffset)
         file.replaceSubrange(0..<4, with: Data("AEA1".utf8))
         writeLE64(UInt64(innerPayload.count), at: rootOffset, in: &file)
-        writeLE64(UInt64(payloadOffset + innerPayload.count), at: rootOffset + 8, in: &file)
+        writeLE64(UInt64(payloadOffset + totalStored), at: rootOffset + 8, in: &file)
         writeLE32(segmentSize, at: rootOffset + 16, in: &file)
         writeLE32(UInt32(perCluster), at: rootOffset + 20, in: &file)
-        file[rootOffset + 24] = UInt8(ascii: "-")
+        file[rootOffset + 24] = UInt8(ascii: compression)
         file[rootOffset + 25] = checksumMode
 
         for (index, originalSegment) in segments.enumerated() {
+            let stored = storedSegments[index]
             let entryOffset = clusterHeaderOffset + index * entrySize
             writeLE32(UInt32(originalSegment.count), at: entryOffset, in: &file)
-            writeLE32(UInt32(originalSegment.count), at: entryOffset + 4, in: &file)
+            writeLE32(UInt32(stored.count), at: entryOffset + 4, in: &file)
             if checksumLength > 0 {
                 let checksum = sha256Data(originalSegment)
                 file.replaceSubrange(
@@ -266,14 +280,46 @@ final class XcodeArchiveExtractionTests: XCTestCase {
                     with: Data(checksum.prefix(checksumLength))
                 )
             }
-            var stored = originalSegment
-            if corruptPayloadByte, index == segments.count - 1, !stored.isEmpty {
-                let last = stored.count - 1
-                stored[last] = stored[last] ^ 0xFF
-            }
             file.append(stored)
         }
         return file
+    }
+
+    /// 测试用 Compression 编码（LZFSE/zlib）；压不动时返回原始字节，
+    /// 由 AEA 格式约定原样存放，保证夹具始终合法。
+    private func compressedForTest(_ data: Data, algorithm: compression_algorithm) -> Data {
+        let capacity = data.count * 2 + 65_536
+        let destination = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
+        defer { destination.deallocate() }
+        let scratchSize = compression_encode_scratch_buffer_size(algorithm)
+        let scratch = UnsafeMutableRawPointer.allocate(byteCount: max(scratchSize, 1), alignment: 1)
+        defer { scratch.deallocate() }
+        let written = data.withUnsafeBytes { raw -> Int in
+            guard let source = raw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+            return compression_encode_buffer(
+                destination, capacity, source, data.count, scratch, algorithm
+            )
+        }
+        XCTAssertGreaterThan(written, 0, "Compression 编码失败")
+        guard written > 0, written < data.count else { return data }
+        return Data(bytes: UnsafeRawPointer(destination), count: written)
+    }
+
+    /// AEA 'z' segment 为 zlib 流（2 字节头 + raw deflate + Adler-32）；
+    /// Compression 的 COMPRESSION_ZLIB 只输出 raw deflate，这里补 zlib 外壳。
+    private func zlibWrappedForTest(_ data: Data) -> Data {
+        let raw = compressedForTest(data, algorithm: COMPRESSION_ZLIB)
+        guard raw.count < data.count else { return data }
+        var s1: UInt32 = 1
+        var s2: UInt32 = 0
+        for byte in data {
+            s1 = (s1 + UInt32(byte)) % 65_521
+            s2 = (s2 + s1) % 65_521
+        }
+        var wrapped = Data([0x78, 0x9C])
+        wrapped.append(raw)
+        wrapped.append(be32((s2 << 16) | s1))
+        return wrapped.count < data.count ? wrapped : data
     }
 
     // MARK: - CPIO / pbzx / xar 构造
@@ -392,6 +438,32 @@ final class XcodeArchiveExtractionTests: XCTestCase {
         ]
         let cpio = makeCPIOArchive(entries: entries)
         return (makeXIPContainer(cpio: cpio), UInt64(cpio.count))
+    }
+
+    private func makeXIPContainerXZ(
+        cpioLength: Int,
+        xzData: Data,
+        blockSize: UInt64 = 1_048_576
+    ) -> Data {
+        var pbzxStream = Data("pbzx".utf8)
+        pbzxStream.append(be64(blockSize))
+        pbzxStream.append(be64(UInt64(cpioLength)))
+        pbzxStream.append(be64(UInt64(xzData.count)))
+        pbzxStream.append(xzData)
+        precondition(pbzxStream.count <= xipContentLength, "test pbzx xz payload too large")
+        pbzxStream.append(Data(count: xipContentLength - pbzxStream.count))
+
+        let tocCompressed = Data(base64Encoded: xipTOCCompressedBase64)!
+        var file = Data()
+        file.append(Data("xar!".utf8))
+        file.append(be16(28))
+        file.append(be16(1))
+        file.append(be64(UInt64(tocCompressed.count)))
+        file.append(be64(UInt64(xipTOCUncompressedLength)))
+        file.append(be32(0))
+        file.append(tocCompressed)
+        file.append(pbzxStream)
+        return file
     }
 
     private func assertMonotonic(
@@ -789,6 +861,228 @@ final class XcodeArchiveExtractionTests: XCTestCase {
             $0.totalByteCount == expectedSDKBytes && $0.processedByteCount <= $0.totalByteCount
         })
         XCTAssertTrue(extracting.contains { $0.currentPath.hasSuffix("late.h") })
+        XCTAssertEqual(progresses.last?.phase, .verifying)
+        XCTAssertEqual(progresses.last?.fraction ?? 0, 1.0, accuracy: 0.0001)
+        assertMonotonic(progresses)
+    }
+
+    func testExtractXIPWithXZCompressedPBZXChunkReportsProgressAndExtracts() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let xzData = try XCTUnwrap(Data(base64Encoded: XZTestFixtures.cpioXZBase64))
+        // blockSize=0：unpbzx 读取但忽略该字段，真实包里可能为 0；
+        // 同时验证 scanPBZX 在无 blockSize 时仍用内存上限约束单块。
+        let sample = makeXIPContainerXZ(
+            cpioLength: XZTestFixtures.cpioLength, xzData: xzData, blockSize: 0
+        )
+        let archiveURL = directory.appendingPathComponent("XZ.xip")
+        try sample.write(to: archiveURL)
+
+        let info = try XcodeArchive.inspect(url: archiveURL)
+        XCTAssertEqual(info.format, .xip)
+        XCTAssertEqual(info.pbzx?.compression, .lzma)
+        XCTAssertEqual(info.pbzx?.chunks.count, 1)
+        XCTAssertEqual(info.pbzx?.chunks.first?.isStored, false)
+        XCTAssertEqual(
+            info.pbzx?.chunks.first?.originalSize, UInt64(XZTestFixtures.cpioLength)
+        )
+
+        let destination = directory.appendingPathComponent("Toolchain", isDirectory: true)
+        var progresses: [ArchiveExtractionProgress] = []
+        let report = try XcodeArchive.extract(
+            url: archiveURL,
+            info: info,
+            to: destination,
+            progress: { progresses.append($0) }
+        )
+
+        let expectedSDKBytes = UInt64(
+            sdkSettingsJSON.utf8.count + stdioHeader.utf8.count
+                + swiftTBD.utf8.count + "synthetic framework plist".utf8.count
+                + lateHeader.utf8.count
+        )
+        XCTAssertEqual(report.extractedFileCount, 5)
+        XCTAssertEqual(report.extractedByteCount, expectedSDKBytes)
+        XCTAssertEqual(report.skippedCount, 2)
+
+        let sdkRoot = destination.appendingPathComponent("iPhoneOS.sdk", isDirectory: true)
+        XCTAssertEqual(
+            try Data(contentsOf: sdkRoot.appendingPathComponent("SDKSettings.json")),
+            Data(sdkSettingsJSON.utf8)
+        )
+        XCTAssertEqual(
+            try Data(contentsOf: sdkRoot.appendingPathComponent("usr/include/stdio.h")),
+            Data(stdioHeader.utf8)
+        )
+        XCTAssertEqual(
+            try Data(contentsOf: sdkRoot.appendingPathComponent("usr/include/late.h")),
+            Data(lateHeader.utf8)
+        )
+        XCTAssertEqual(
+            try Data(contentsOf: sdkRoot.appendingPathComponent("usr/lib/swift/libswiftCore.tbd")),
+            Data(swiftTBD.utf8)
+        )
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: sdkRoot.appendingPathComponent("System/Library/Frameworks/UIKit.framework/Info.plist").path
+        ))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.appendingPathComponent("Xcode.app").path))
+        assertNoTemporaryExtractionDirectories(in: destination)
+
+        let scanning = progresses.filter { $0.phase == .scanning }
+        let extracting = progresses.filter { $0.phase == .extracting }
+        XCTAssertGreaterThanOrEqual(scanning.count, 2)
+        XCTAssertTrue(scanning.allSatisfy {
+            $0.totalByteCount == UInt64(XZTestFixtures.cpioLength)
+                && $0.processedByteCount <= $0.totalByteCount
+        })
+        XCTAssertTrue(scanning.contains {
+            $0.fraction > 0 && $0.fraction < 0.65
+                && $0.scannedEntryCount > 0 && !$0.currentPath.isEmpty
+        })
+        XCTAssertEqual(scanning.last?.scannedEntryCount, 7)
+        XCTAssertEqual(scanning.last?.fraction ?? 0, 0.65, accuracy: 0.0001)
+        XCTAssertFalse(extracting.isEmpty)
+        XCTAssertTrue(extracting.allSatisfy {
+            $0.totalByteCount == expectedSDKBytes && $0.processedByteCount <= $0.totalByteCount
+        })
+        XCTAssertTrue(extracting.contains { $0.currentPath.hasSuffix("late.h") })
+        XCTAssertEqual(progresses.last?.phase, .verifying)
+        XCTAssertEqual(progresses.last?.fraction ?? 0, 1.0, accuracy: 0.0001)
+        assertMonotonic(progresses)
+    }
+
+    func testExtractAEACompressedLZFSEAndZlibSegmentsVerifiesChecksums() throws {
+        let lzfseTransform: (Data) -> Data = {
+            self.compressedForTest($0, algorithm: COMPRESSION_LZFSE)
+        }
+        let zlibTransform: (Data) -> Data = {
+            self.zlibWrappedForTest($0)
+        }
+        let cases: [(String, Character, (Data) -> Data)] = [
+            ("lzfse", "e", lzfseTransform),
+            ("zlib", "z", zlibTransform),
+        ]
+        for (name, compressionChar, transform) in cases {
+            let directory = try temporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+
+            let payload = makeSyntheticAAPayload(bigFileSize: 200_000)
+            let container = makeAEAContainer(
+                innerPayload: payload,
+                segmentSize: 8_192,
+                compression: compressionChar,
+                transform: transform
+            )
+            let archiveURL = directory.appendingPathComponent("Compressed-\(name).aea")
+            try container.write(to: archiveURL)
+
+            let info = try XcodeArchive.inspect(url: archiveURL)
+            XCTAssertEqual(info.format, .aea, name)
+            let aea = try XCTUnwrap(info.aea)
+            let expectedCompression: ArchiveCompression = compressionChar == "e" ? .lzfse : .zlib
+            XCTAssertEqual(aea.rootHeader?.compression, expectedCompression, name)
+            XCTAssertEqual(aea.segments.count, 25, name)
+            XCTAssertTrue(
+                aea.segments.contains { $0.compressedSize < $0.originalSize },
+                "\(name) 夹具应有至少一个真正压缩的 segment"
+            )
+
+            let destination = directory.appendingPathComponent("Toolchain", isDirectory: true)
+            var progresses: [ArchiveExtractionProgress] = []
+            let report = try XcodeArchive.extract(
+                url: archiveURL,
+                info: info,
+                to: destination,
+                progress: { progresses.append($0) }
+            )
+            XCTAssertEqual(report.extractedFileCount, 4, name)
+            XCTAssertEqual(report.extractedDirectoryCount, 5, name)
+            XCTAssertEqual(report.skippedCount, 3, name)
+            let sdkRoot = destination.appendingPathComponent("iPhoneOS.sdk", isDirectory: true)
+            XCTAssertEqual(
+                try Data(contentsOf: sdkRoot.appendingPathComponent("SDKSettings.json")),
+                Data(sdkSettingsJSON.utf8), name
+            )
+            XCTAssertEqual(
+                try Data(contentsOf: sdkRoot.appendingPathComponent("usr/include/stdio.h")),
+                Data(stdioHeader.utf8), name
+            )
+            XCTAssertEqual(
+                try Data(contentsOf: sdkRoot.appendingPathComponent("usr/include/late.h")),
+                Data(lateHeader.utf8), name
+            )
+            XCTAssertEqual(
+                try Data(contentsOf: sdkRoot.appendingPathComponent("usr/lib/swift/libswiftCore.tbd")),
+                Data(swiftTBD.utf8), name
+            )
+            XCTAssertFalse(FileManager.default.fileExists(atPath: destination.appendingPathComponent("Xcode.app").path))
+            assertNoTemporaryExtractionDirectories(in: destination)
+
+            let scanning = progresses.filter { $0.phase == .scanning }
+            XCTAssertEqual(scanning.last?.scannedEntryCount, 12, name)
+            XCTAssertEqual(scanning.last?.fraction ?? 0, 0.65, accuracy: 0.0001, name)
+            XCTAssertEqual(progresses.last?.phase, .verifying, name)
+            XCTAssertEqual(progresses.last?.fraction ?? 0, 1.0, accuracy: 0.0001, name)
+            assertMonotonic(progresses)
+        }
+    }
+
+    func testExtractAEACompressedXZSegmentDecodesWithXZDecoder() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let payload = makeSyntheticAAPayload(bigFileSize: 8_000)
+        XCTAssertEqual(payload.count, XZTestFixtures.aeaPayloadLength)
+        let xzData = try XCTUnwrap(Data(base64Encoded: XZTestFixtures.aeaXZBase64))
+        let direct = try XZStreamDecoder.decode(
+            xzData, expectedSize: UInt64(payload.count), context: "AEA XZ 夹具"
+        )
+        XCTAssertEqual(direct, payload)
+
+        let container = makeAEAContainer(
+            innerPayload: payload,
+            segmentSize: 1_048_576,
+            compression: "x",
+            transform: { _ in xzData }
+        )
+        let archiveURL = directory.appendingPathComponent("Compressed-XZ.aea")
+        try container.write(to: archiveURL)
+
+        let info = try XcodeArchive.inspect(url: archiveURL)
+        XCTAssertEqual(info.format, .aea)
+        let aea = try XCTUnwrap(info.aea)
+        XCTAssertEqual(aea.rootHeader?.compression, .lzma)
+        XCTAssertEqual(aea.segments.count, 1)
+        XCTAssertEqual(aea.segments.first?.compressedSize, UInt32(xzData.count))
+        XCTAssertEqual(aea.segments.first?.originalSize, UInt32(payload.count))
+
+        let destination = directory.appendingPathComponent("Toolchain", isDirectory: true)
+        var progresses: [ArchiveExtractionProgress] = []
+        let report = try XcodeArchive.extract(
+            url: archiveURL,
+            info: info,
+            to: destination,
+            progress: { progresses.append($0) }
+        )
+        XCTAssertEqual(report.extractedFileCount, 4)
+        XCTAssertEqual(report.extractedDirectoryCount, 5)
+        XCTAssertEqual(report.skippedCount, 3)
+        let sdkRoot = destination.appendingPathComponent("iPhoneOS.sdk", isDirectory: true)
+        XCTAssertEqual(
+            try Data(contentsOf: sdkRoot.appendingPathComponent("SDKSettings.json")),
+            Data(sdkSettingsJSON.utf8)
+        )
+        XCTAssertEqual(
+            try Data(contentsOf: sdkRoot.appendingPathComponent("usr/include/late.h")),
+            Data(lateHeader.utf8)
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.appendingPathComponent("Xcode.app").path))
+        assertNoTemporaryExtractionDirectories(in: destination)
+
+        let scanning = progresses.filter { $0.phase == .scanning }
+        XCTAssertEqual(scanning.last?.scannedEntryCount, 12)
+        XCTAssertEqual(scanning.last?.fraction ?? 0, 0.65, accuracy: 0.0001)
         XCTAssertEqual(progresses.last?.phase, .verifying)
         XCTAssertEqual(progresses.last?.fraction ?? 0, 1.0, accuracy: 0.0001)
         assertMonotonic(progresses)

@@ -14,7 +14,8 @@
 //  - 签名链校验（AEA ECDSA / xar RSA）本文件尚未实现：证书链会被解析并
 //    展示，但 info.warnings 与提取计划会明说「未校验」，绝不假装已验签。
 //    接入 Security/CryptoKit 后应在 extract 前补上这一步。
-//  - 依赖 Foundation + 系统 Compression 框架（LZFSE/LZMA/zlib 解压），iOS 16+。
+//  - 依赖 Foundation + 系统 Compression 框架（LZFSE / zlib / LZ4 及非 XZ
+//    的 LZMA 解压）与内置 XZStreamDecoder（pbzx/AEA 的 XZ 流），iOS 16+。
 //
 //  协议来源与许可核对（2026-12，只参考协议事实与流程思路，独立实现）：
 //  - libNeoAppleArchive（https://github.com/0xilis/libNeoAppleArchive，
@@ -33,6 +34,13 @@
 //  - MobAI-App/iosbox（https://github.com/MobAI-App/iosbox，MIT License，
 //    Copyright (c) 2026 MobAI-App）：核对 .xip 的 xar -> Content -> pbzx ->
 //    cpio 流程，以及边解码边上报进度的做法。
+//  - The .xz File Format 1.2.1（https://tukaani.org/xz/xz-file-format.txt，
+//    public domain）：核对 XZ Stream Header/Footer、Block、Index、Check 布局。
+//  - SWCompression（https://github.com/tsolomko/SWCompression，MIT License，
+//    Copyright (c) 2026 Timofey Solomko）：核对 XZ/LZMA2/LZMA 解码器结构与
+//    概率布局，详见 XZStreamDecoder.swift 文件头与 MIT 声明。
+//  - XZ Utils / LZMA SDK（XZ Utils 为 0BSD/public domain 系，LZMA SDK 为
+//    public domain）：核对 LZMA 范围编码与概率模型算法事实。
 //  未使用 GPL、非商用、source-available 或协议不明项目的代码。
 //
 //  进度与取消：扫描阶段逐条上报已扫描条目数、已处理字节/总字节、当前路径；
@@ -397,6 +405,17 @@ public enum ArchiveStreamDecoder {
             break
         }
 
+        // 真实 .xip 的 pbzx 'x' 块和部分 AEA 'x' segment 是完整 XZ 容器，
+        // 系统 COMPRESSION_LZMA 不保证接受 XZ 头/CRC/索引，改用内置 XZ 解码器。
+        // 非 XZ magic 的 LZMA 数据仍回退系统 COMPRESSION_LZMA。
+        if compression == .lzma, XZStreamDecoder.hasXZMagic(data) {
+            let decoded = try XZStreamDecoder.decode(
+                data, expectedSize: expectedSize, context: context
+            )
+            try sink(decoded)
+            return
+        }
+
         var input = data
         if compression == .zlib, input.count >= 2, input[input.startIndex] == 0x78 {
             // xar TOC / pbz 'z' 是带 2 字节头的 zlib 流；
@@ -520,8 +539,7 @@ public enum ArchiveStreamDecoder {
 
     /// 数据是否以 XZ magic 开头（FD 37 7A 58 5A 00）。
     public static func looksLikeXZ(_ data: Data) -> Bool {
-        let magic: [UInt8] = [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]
-        return data.count >= magic.count && [UInt8](data.prefix(magic.count)) == magic
+        XZStreamDecoder.hasXZMagic(data)
     }
 }
 
@@ -1021,12 +1039,20 @@ public enum XcodeArchive {
         var certificates: [AEACertificateSummary] = []
 
         if authDataSize > 0 {
-            let authData = try reader.read(
-                offset: 12, length: Int(authDataSize), context: "AEA auth data"
-            )
-            let parsed = parseAuthData(authData)
-            authEntries = parsed.entries
-            certificates = parsed.certificates
+            // 官方 Xcode .aea 的 auth data 只有几 KB（证书链/键值条目）；
+            // 异常超大值不整段读入内存，跳过摘要解析但保留后续 root header 解析。
+            if authDataSize <= UInt32(64 * 1024 * 1024) {
+                let authData = try reader.read(
+                    offset: 12, length: Int(authDataSize), context: "AEA auth data"
+                )
+                let parsed = parseAuthData(authData)
+                authEntries = parsed.entries
+                certificates = parsed.certificates
+            } else {
+                warnings.append(
+                    "AEA auth data 声明 \(authDataSize) 字节，超过 64 MiB 内存上限，已跳过其摘要解析"
+                )
+            }
         }
 
         var rootHeader: AEARootHeader?
@@ -1177,11 +1203,14 @@ public enum XcodeArchive {
                         context: "AEA segment 校验和"
                     )
                     : Data()
+                // 格式约定压缩后不小于原始大小时原样存放，因此 compressedSize
+                // 不应超过 originalSize；这里统一限制在 segmentSize 内，避免恶意
+                // 头把单段读取/解压放大到内存上限以上。
                 guard originalSize > 0, originalSize <= rootHeader.segmentSize,
-                      compressedSize > 0 else {
+                      compressedSize > 0, compressedSize <= rootHeader.segmentSize else {
                     throw XcodeArchiveError.malformed(
                         context: "AEA segment \(segmentIndex)",
-                        detail: "originalSize=\(originalSize) compressedSize=\(compressedSize) 不合理"
+                        detail: "originalSize=\(originalSize) compressedSize=\(compressedSize) 不合理（segmentSize=\(rootHeader.segmentSize)）"
                     )
                 }
                 guard dataOffset + UInt64(compressedSize) <= reader.fileSize else {
@@ -1477,18 +1506,28 @@ extension XcodeArchive {
         let algorithmByte = try reader.readUInt8(offset: offset + 3, context: "pbzx 算法")
         let compression = ArchiveCompression(algorithmByte: algorithmByte)
         let blockSize = try reader.readUInt64BE(offset: offset + 4, context: "pbzx blockSize")
-        guard blockSize > 0, blockSize <= 256 * 1024 * 1024 else {
+        // unpbzx 等实现读取 blockSize 但不依赖它；部分真实 pbzx 为 0，
+        // 因此允许 0，只在非 0 时校验块声明，并额外用内存上限约束单块。
+        guard blockSize <= 256 * 1024 * 1024 else {
             throw XcodeArchiveError.malformed(context: "pbzx", detail: "blockSize=\(blockSize) 不合理")
         }
+        let maxChunkBytes = UInt64(XZStreamDecoder.maxDecodedBytes)
 
         var chunks: [PBZXChunk] = []
         var cursor = offset + 12
         let streamEnd = offset + length
         while cursor < streamEnd {
-            guard streamEnd - cursor >= 16 else {
-                throw XcodeArchiveError.truncated(
-                    context: "pbzx 块头", needed: 16, available: streamEnd - cursor
+            if streamEnd - cursor < 16 {
+                // 尾部填充允许任意长度的 0 字节；非零则是截断块头。
+                let tail = try reader.read(
+                    offset: cursor, length: Int(streamEnd - cursor), context: "pbzx 尾部"
                 )
+                guard tail.allSatisfy({ $0 == 0 }) else {
+                    throw XcodeArchiveError.truncated(
+                        context: "pbzx 块头", needed: 16, available: streamEnd - cursor
+                    )
+                }
+                break
             }
             let originalSize = try reader.readUInt64BE(offset: cursor, context: "pbzx 块头")
             let compressedSize = try reader.readUInt64BE(offset: cursor + 8, context: "pbzx 块头")
@@ -1500,14 +1539,22 @@ extension XcodeArchive {
                     available: streamEnd - dataOffset
                 )
             }
-            guard originalSize <= blockSize else {
-                throw XcodeArchiveError.malformed(
-                    context: "pbzx 块 \(chunks.count)",
-                    detail: "originalSize \(originalSize) 超过 blockSize \(blockSize)"
-                )
-            }
             if originalSize == 0, compressedSize == 0 {
                 break // 尾部填充
+            }
+            if blockSize > 0 {
+                guard originalSize <= blockSize else {
+                    throw XcodeArchiveError.malformed(
+                        context: "pbzx 块 \(chunks.count)",
+                        detail: "originalSize \(originalSize) 超过 blockSize \(blockSize)"
+                    )
+                }
+            }
+            guard originalSize <= maxChunkBytes, compressedSize <= maxChunkBytes else {
+                throw XcodeArchiveError.malformed(
+                    context: "pbzx 块 \(chunks.count)",
+                    detail: "块大小 originalSize=\(originalSize) compressedSize=\(compressedSize) 超过内存上限 \(maxChunkBytes) 字节"
+                )
             }
             chunks.append(PBZXChunk(
                 index: chunks.count,
@@ -1861,9 +1908,11 @@ final class PBZXDecodedSource: DecompressedByteSource {
             return (index, cachedData)
         }
         let chunk = pbzx.chunks[index]
-        guard chunk.compressedSize <= 256 * 1024 * 1024 else {
+        let maxChunkBytes = UInt64(XZStreamDecoder.maxDecodedBytes)
+        guard chunk.compressedSize <= maxChunkBytes, chunk.originalSize <= maxChunkBytes else {
             throw XcodeArchiveError.malformed(
-                context: "pbzx 块 \(index)", detail: "压缩大小 \(chunk.compressedSize) 过大"
+                context: "pbzx 块 \(index)",
+                detail: "块大小 originalSize=\(chunk.originalSize) compressedSize=\(chunk.compressedSize) 超过内存上限 \(maxChunkBytes) 字节"
             )
         }
         let stored = try reader.read(
