@@ -69,6 +69,12 @@ jobs:
             fi
             exit "$STATUS"
           fi
+          # 性能测试在日志里打印 PERF 行；转成 GitHub 注解，便于公开复核真实耗时。
+          if [ -f build/test.log ]; then
+            grep -a -E "PERF " build/test.log | head -20 | while IFS= read -r line; do
+              echo "::notice::${line//$'\r'/}"
+            done
+          fi
 
       - name: Build unsigned app
         run: |

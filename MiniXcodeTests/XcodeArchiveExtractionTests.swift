@@ -37,6 +37,31 @@ final class XcodeArchiveExtractionTests: XCTestCase {
         return data
     }
 
+    /// 性能夹具的每文件内容：512 字节按文件 index 生成的伪随机块 + 512 字节 0，
+    /// 重复到指定大小。约 50% 可压缩，LZFSE 会真正压缩，整体压缩比约 2x，
+    /// 不会触发 AEA 合理性校验的 100x 上限。
+    private func makePerfFileData(index: Int, size: Int) -> Data {
+        var state = UInt32(truncatingIfNeeded: index)
+        state = state &* 747_796_405 &+ 2_891_336_453
+        var block = Data(count: 1024)
+        block.withUnsafeMutableBytes { raw in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+            for offset in 0..<512 {
+                state = state &* 1_664_525 &+ 1_013_904_223
+                base[offset] = UInt8(truncatingIfNeeded: state >> 24)
+            }
+        }
+        var data = Data()
+        data.reserveCapacity(size)
+        while data.count < size {
+            data.append(block)
+        }
+        if data.count > size {
+            data = Data(data.prefix(size))
+        }
+        return data
+    }
+
     private func le16(_ value: UInt16) -> Data {
         Data([UInt8(value & 0xFF), UInt8((value >> 8) & 0xFF)])
     }
@@ -1132,6 +1157,171 @@ final class XcodeArchiveExtractionTests: XCTestCase {
             FileManager.default.fileExists(atPath: destination.appendingPathComponent("iPhoneOS.sdk").path)
         )
         assertNoTemporaryExtractionDirectories(in: destination)
+    }
+
+    // MARK: - 性能基线（CI 日志打印 PERF 行；阈值只防挂死，不做易抖动的紧断言）
+
+    /// 大体积合成 AEA：42 个 1 MiB segment，前段 8 MiB 非 SDK 大文件，
+    /// 后段 SDK 条目与非 SDK 条目交错（SDK 条目都在大文件之后）。
+    /// 只量 extract 端到端真实耗时；文件内容校验在计时结束后进行。
+    func testExtractLargeSyntheticAEAPerformanceReportsPERF() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let bigNonSDKSize = 8 * 1024 * 1024
+        let skippedFileCount = 4_000
+        let skippedFileSize = 6 * 1024
+        let sdkFileCount = 4_000
+        let sdkFileSize = 2 * 1024
+        let sdkDirectoryCount = 64
+        let segmentSize: UInt32 = 1_048_576
+
+        var payload = Data()
+        payload.append(makeAAEntry(
+            path: "Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/Resources/big.bin",
+            type: "F",
+            data: makePatternData(count: bigNonSDKSize)
+        ))
+        for index in 0..<skippedFileCount {
+            payload.append(makeAAEntry(
+                path: "Xcode.app/Contents/Developer/Applications/BigApp.bundle/payload_\(index).bin",
+                type: "F",
+                data: makePerfFileData(index: index, size: skippedFileSize)
+            ))
+            payload.append(makeAAEntry(
+                path: sdkPath + "/usr/include/perf/module\(index % sdkDirectoryCount)/header_\(index).h",
+                type: "F",
+                data: makePerfFileData(index: 100_000 + index, size: sdkFileSize)
+            ))
+        }
+        let payloadByteCount = payload.count
+        let container = makeAEAContainer(
+            innerPayload: payload,
+            segmentSize: segmentSize,
+            compression: "e",
+            transform: { self.compressedForTest($0, algorithm: COMPRESSION_LZFSE) }
+        )
+        let archiveURL = directory.appendingPathComponent("LargePerf.aea")
+        try container.write(to: archiveURL)
+        let archiveByteCount = container.count
+        let info = try XcodeArchive.inspect(url: archiveURL)
+        XCTAssertEqual(info.format, .aea)
+        let aea = try XCTUnwrap(info.aea)
+        XCTAssertEqual(aea.segments.count, Int(ceil(Double(payloadByteCount) / Double(segmentSize))))
+        XCTAssertTrue(
+            aea.segments.contains { $0.compressedSize < $0.originalSize },
+            "性能夹具应有真正被 LZFSE 压缩的 segment"
+        )
+
+        let destination = directory.appendingPathComponent("Toolchain", isDirectory: true)
+        var progressCount = 0
+        var sawScanning = false
+        var sawExtracting = false
+        var sawVerifying = false
+        var previousFraction = -1.0
+        var monotonic = true
+
+        let started = Date()
+        let report = try XcodeArchive.extract(
+            url: archiveURL,
+            info: info,
+            to: destination,
+            progress: { progress in
+                progressCount += 1
+                if progress.fraction < previousFraction - 1e-12 {
+                    monotonic = false
+                }
+                previousFraction = max(previousFraction, progress.fraction)
+                switch progress.phase {
+                case .scanning: sawScanning = true
+                case .extracting: sawExtracting = true
+                case .verifying: sawVerifying = true
+                }
+            }
+        )
+        let elapsed = Date().timeIntervalSince(started)
+
+        let elapsedText = String(format: "%.3f", elapsed)
+        let rawMBps = String(format: "%.2f", Double(payloadByteCount) / elapsed / (1024 * 1024))
+        let sdkMBps = String(
+            format: "%.2f", Double(report.extractedByteCount) / elapsed / (1024 * 1024)
+        )
+        print(
+            "PERF aea-extract fixture=large-synthetic rawBytes=\(payloadByteCount)"
+                + " archiveBytes=\(archiveByteCount) segments=\(aea.segments.count)"
+                + " sdkFiles=\(report.extractedFileCount) sdkBytes=\(report.extractedByteCount)"
+                + " skippedEntries=\(report.skippedCount) elapsedSec=\(elapsedText)"
+                + " rawMBps=\(rawMBps) sdkWriteMBps=\(sdkMBps)"
+        )
+
+        XCTAssertEqual(report.extractedFileCount, sdkFileCount)
+        XCTAssertEqual(report.extractedByteCount, UInt64(sdkFileCount * sdkFileSize))
+        XCTAssertEqual(report.skippedCount, skippedFileCount + 1)
+        XCTAssertGreaterThan(progressCount, 0)
+        XCTAssertTrue(sawScanning && sawExtracting && sawVerifying)
+        XCTAssertTrue(monotonic, "提取进度不应回退")
+        XCTAssertEqual(previousFraction, 1.0, accuracy: 0.0001)
+        XCTAssertLessThan(elapsed, 180.0, "大体积合成 AEA 提取不应挂死")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.appendingPathComponent("Xcode.app").path))
+        assertNoTemporaryExtractionDirectories(in: destination)
+
+        // 计时结束后校验每个 SDK 文件完整落盘、内容与期望字节一致。
+        let sdkRoot = destination.appendingPathComponent("iPhoneOS.sdk", isDirectory: true)
+        var mismatches = 0
+        var missing = 0
+        for index in 0..<sdkFileCount {
+            let relative =
+                "usr/include/perf/module\(index % sdkDirectoryCount)/header_\(index).h"
+            let url = sdkRoot.appendingPathComponent(relative)
+            guard let actual = try? Data(contentsOf: url) else {
+                missing += 1
+                continue
+            }
+            if actual != makePerfFileData(index: 100_000 + index, size: sdkFileSize) {
+                mismatches += 1
+            }
+        }
+        XCTAssertEqual(missing, 0, "SDK 文件应全部落盘")
+        XCTAssertEqual(mismatches, 0, "SDK 文件内容应与归档内字节完全一致")
+    }
+
+    /// 16 MiB 连续输入测 ArchiveSHA256 真实吞吐（CI 日志 PERF 行）。
+    func testArchiveSHA256ThroughputReportsPERF() {
+        let bytes = 16 * 1024 * 1024
+        let input = makePatternData(count: bytes)
+        let expected = sha256Hex(input)
+        _ = ArchiveSHA256.hexDigest(of: Data("warmup".utf8))
+        let started = Date()
+        let digest = ArchiveSHA256.hexDigest(of: input)
+        let elapsed = Date().timeIntervalSince(started)
+        XCTAssertEqual(digest, expected)
+        let mbps = Double(bytes) / elapsed / (1024 * 1024)
+        print(
+            "PERF sha256 bytes=\(bytes) elapsedSec=\(String(format: "%.4f", elapsed))"
+                + " throughputMBps=\(String(format: "%.1f", mbps))"
+        )
+    }
+
+    /// 内嵌 XZ 夹具（2 MiB 解压输出，CRC64 校验）测 XZ 解码真实吞吐。
+    func testXZDecodeLargeFixtureThroughputReportsPERF() throws {
+        let compressed = try XCTUnwrap(Data(base64Encoded: XZTestFixtures.perfCRC64Base64))
+        let expectedSize: UInt64 = 2 * 1024 * 1024
+        let started = Date()
+        let decoded = try XZStreamDecoder.decode(
+            compressed, expectedSize: expectedSize, context: "XZ perf fixture"
+        )
+        let elapsed = Date().timeIntervalSince(started)
+        XCTAssertEqual(UInt64(decoded.count), expectedSize)
+        XCTAssertEqual(
+            sha256Hex(decoded),
+            "cfc57f178afd192ae57f04d06f73bba230117f1d0717186e89cc51c23fe12c59"
+        )
+        let mbps = Double(expectedSize) / elapsed / (1024 * 1024)
+        print(
+            "PERF xz-decode bytes=\(expectedSize) compressedBytes=\(compressed.count)"
+                + " elapsedSec=\(String(format: "%.4f", elapsed))"
+                + " throughputMBps=\(String(format: "%.1f", mbps))"
+        )
     }
 
     // MARK: - 节流与工作区打通
