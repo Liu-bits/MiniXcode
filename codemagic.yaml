@@ -1,0 +1,19 @@
+workflows:
+  xtool-aea-check:
+    name: xtool build and test
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: 'xtool-aea-ci'
+          include: true
+          source: true
+    environment:
+      xcode: latest
+    scripts:
+      - name: Build
+        script: swift build --product xtool && .build/debug/xtool --help
+      - name: Test
+        script: swift test
