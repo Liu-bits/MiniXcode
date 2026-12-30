@@ -894,10 +894,13 @@ private final class XZLZMADecoder {
                     let directBitCount = (posSlot >> 1) - 1
                     var distance = (2 | (posSlot & 1)) << directBitCount
                     if posSlot < 14 {
+                        // posDecoders 的下标从 base - posSlot - 1 起算，
+                        // decodeReverseBitTree 的 model 从 1 开始（posSlot=4 时
+                        // startIndex 为 -1，首个访问下标正好是 0）。
                         distance += try decodeReverseBitTree(
                             &rangeDecoder,
                             &posDecoders,
-                            startIndex: distance - posSlot,
+                            startIndex: distance - posSlot - 1,
                             bits: directBitCount
                         )
                     } else {
