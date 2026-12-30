@@ -5,6 +5,8 @@ import Foundation
 /// 符合 Error，不能直接用 String 装 localizedDescription。
 private struct ArchiveFailure: Error {
     var message: String
+    /// 用户主动取消（XcodeArchiveError.cancelled），不是真实失败。
+    var isCancelled: Bool = false
 }
 
 // MARK: - 文件树节点
@@ -144,7 +146,7 @@ enum ArchiveWorkflowState: Equatable {
     case inspecting(fileName: String)
     /// inspect 真解析完成，archiveInfo / extractionPlan 已填充，可提取。
     case inspected
-    case extracting(fraction: Double, currentPath: String)
+    case extracting(progress: ArchiveExtractionProgress)
     case clearing
     case failed(message: String)
 
@@ -199,21 +201,46 @@ final class CancellationFlag {
     }
 }
 
-/// 提取进度节流：文件成千上万，不能每个文件都往主线程发更新。
+/// 提取进度节流：扫描/写出会回调成千上万次，不能每次都刷主线程。
+/// 阶段切换必报；同一阶段内进度推进 ≥0.5% 或距上次 ≥0.25 秒才放行，
+/// 避免主线程被频繁刷新卡住。
 final class ExtractionProgressReporter {
     private let lock = NSLock()
+    private var lastPhase: ArchiveExtractionPhase?
     private var lastFraction = -1.0
+    private var lastScannedEntryCount = -1
+    private var lastReportTime: TimeInterval = 0
 
-    func shouldReport(fraction: Double) -> Bool {
+    func shouldReport(_ progress: ArchiveExtractionProgress) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        // 进度单调：1.0 只报一次，避免末尾零字节条目反复刷新主线程。
-        guard fraction > lastFraction else { return false }
-        guard fraction - lastFraction >= 0.01 || fraction >= 1 else {
-            return false
+        let now = Date().timeIntervalSinceReferenceDate
+        if lastPhase != progress.phase {
+            lastPhase = progress.phase
+            lastFraction = progress.fraction
+            lastScannedEntryCount = progress.scannedEntryCount
+            lastReportTime = now
+            return true
         }
-        lastFraction = fraction
-        return true
+        guard progress.fraction >= lastFraction else {
+            // 同一阶段进度不应回退；万一发生也放行，避免界面停在旧值。
+            lastFraction = progress.fraction
+            lastReportTime = now
+            return true
+        }
+        let finished = progress.fraction >= 1 && lastFraction < 1
+        let changed = progress.fraction > lastFraction
+            || progress.scannedEntryCount != lastScannedEntryCount
+        guard changed else { return false }
+        if finished
+            || progress.fraction - lastFraction >= 0.005
+            || now - lastReportTime >= 0.25 {
+            lastFraction = progress.fraction
+            lastScannedEntryCount = progress.scannedEntryCount
+            lastReportTime = now
+            return true
+        }
+        return false
     }
 }
 
@@ -3657,7 +3684,11 @@ final class WorkspaceStore: ObservableObject {
         let flag = CancellationFlag()
         extractionCancellation = flag
         lastError = nil
-        archiveState = .extracting(fraction: 0, currentPath: "扫描内层条目…")
+        archiveState = .extracting(progress: ArchiveExtractionProgress(
+            phase: .scanning,
+            currentPath: "准备扫描内层条目…",
+            fraction: 0
+        ))
         slotsBeforeExtraction = archiveSlots
         for kind in [ArchiveSlotKind.sdk, .frameworks, .swiftStandardLibrary] {
             updateSlot(ArchiveSlot(
@@ -3678,7 +3709,7 @@ final class WorkspaceStore: ObservableObject {
                     to: root,
                     isCancelled: { flag.isCancelled },
                     progress: { progress in
-                        guard reporter.shouldReport(fraction: progress.fraction) else { return }
+                        guard reporter.shouldReport(progress) else { return }
                         DispatchQueue.main.async {
                             store.updateExtractionProgress(progress)
                         }
@@ -3686,7 +3717,10 @@ final class WorkspaceStore: ObservableObject {
                 )
                 result = .success(report)
             } catch {
-                result = .failure(ArchiveFailure(message: error.localizedDescription))
+                result = .failure(ArchiveFailure(
+                    message: error.localizedDescription,
+                    isCancelled: (error as? XcodeArchiveError) == XcodeArchiveError.cancelled
+                ))
             }
             await MainActor.run { store.finishExtract(result, info: info) }
         }
@@ -3694,9 +3728,7 @@ final class WorkspaceStore: ObservableObject {
 
     private func updateExtractionProgress(_ progress: ArchiveExtractionProgress) {
         guard case .extracting = archiveState else { return }
-        archiveState = .extracting(
-            fraction: progress.fraction, currentPath: progress.currentPath
-        )
+        archiveState = .extracting(progress: progress)
         for kind in [ArchiveSlotKind.sdk, .frameworks, .swiftStandardLibrary] {
             if var slot = ArchiveSlotCatalog.slot(kind, in: archiveSlots) {
                 slot.state = .extracting(progress: progress.fraction)
@@ -3749,23 +3781,30 @@ final class WorkspaceStore: ObservableObject {
             }
         case .failure(let failure):
             let message = failure.message
-            if message.contains("已取消") {
-                if let previousSlots {
-                    archiveSlots = previousSlots
-                    syncSigningSlot()
-                }
+            if failure.isCancelled {
+                archiveSlots = previousSlots ?? ArchiveSlotCatalog.defaultSlots()
+                syncSigningSlot()
                 saveManifest()
                 archiveState = archiveInfo == nil ? .idle : .inspected
-                log(.info, "提取已取消，已保留原有工具链状态。")
+                log(.info, "提取已取消，已删除未完成的临时文件，并保留原有工具链状态。")
                 return
             }
-            for kind in [ArchiveSlotKind.sdk, .frameworks, .swiftStandardLibrary] {
-                updateSlot(ArchiveSlot(
-                    kind: kind,
-                    state: .failed(reason: message),
-                    sourceArchiveName: info.fileName,
-                    sourceFormat: info.format
-                ))
+            let hadReadyToolchain = previousSlots?.contains { slot in
+                slot.isReady && slot.kind != .signingTools
+            } ?? false
+            if let previousSlots, hadReadyToolchain {
+                // 新包提取失败时原工具链文件没有被改动，保持原槽位可用。
+                archiveSlots = previousSlots
+                syncSigningSlot()
+            } else {
+                for kind in [ArchiveSlotKind.sdk, .frameworks, .swiftStandardLibrary] {
+                    updateSlot(ArchiveSlot(
+                        kind: kind,
+                        state: .failed(reason: message),
+                        sourceArchiveName: info.fileName,
+                        sourceFormat: info.format
+                    ))
+                }
             }
             saveManifest()
             archiveState = .failed(message: message)

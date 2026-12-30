@@ -124,11 +124,12 @@ struct SlotsView: View {
                     Text("正在解析 \(fileName)…")
                         .font(.subheadline)
                 }
-            case .extracting(let fraction, let currentPath):
+            case .extracting(let progress):
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("正在提取… \(Int(fraction * 100))%")
+                        Text("\(progress.phase.displayText)… \(Int(progress.fraction * 100))%")
                             .font(.subheadline.weight(.medium))
+                            .monospacedDigit()
                         Spacer()
                         Button("取消", role: .destructive) {
                             store.cancelExtraction()
@@ -136,13 +137,23 @@ struct SlotsView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                     }
-                    ProgressView(value: fraction)
+                    ProgressView(value: progress.fraction)
                         .accessibilityLabel("提取进度")
-                        .accessibilityValue("\(Int(fraction * 100))%")
-                    Text(currentPath)
+                        .accessibilityValue("\(Int(progress.fraction * 100))%")
+                    Text("已扫描 \(progress.scannedEntryCount) 条 · 已处理 \(byteText(progress.processedByteCount)) / \(byteText(progress.totalByteCount))")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                    if progress.extractedFileCount > 0 || progress.phase == .extracting {
+                        Text("已写出 \(progress.extractedFileCount) 个文件")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Text(progress.currentPath)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(2)
                         .truncationMode(.middle)
                 }
             case .clearing:
@@ -209,6 +220,10 @@ struct SlotsView: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    private func byteText(_ value: UInt64) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .file)
     }
 
     // MARK: - 签名（Apple ID 登录主流程 + 高级：导入已有证书）

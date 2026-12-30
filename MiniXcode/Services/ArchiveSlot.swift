@@ -145,7 +145,7 @@ public enum ArchiveSlotKind: String, Codable, Equatable, Hashable, Sendable, Cas
         case .sdk:
             return ["SDKSettings.json", "SDKSettings.plist", "usr/include/stdio.h"]
         case .swiftStandardLibrary:
-            return ["libswiftCore.dylib", "Swift.swiftmodule", "arm64/Swift.swiftmodule"]
+            return ["libswiftCore.dylib", "libswiftCore.tbd", "Swift.swiftmodule", "arm64/Swift.swiftmodule"]
         case .frameworks:
             return ["UIKit.framework", "Foundation.framework", "SwiftUI.framework"]
         case .signingTools:
