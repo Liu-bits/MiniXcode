@@ -265,7 +265,7 @@ final class XcodeArchiveExtractionTests: XCTestCase {
         writeLE64(UInt64(payloadOffset + totalStored), at: rootOffset + 8, in: &file)
         writeLE32(segmentSize, at: rootOffset + 16, in: &file)
         writeLE32(UInt32(perCluster), at: rootOffset + 20, in: &file)
-        file[rootOffset + 24] = UInt8(ascii: compression)
+        file[rootOffset + 24] = UInt8(truncatingIfNeeded: compression.unicodeScalars.first?.value ?? 0)
         file[rootOffset + 25] = checksumMode
 
         for (index, originalSegment) in segments.enumerated() {
@@ -883,9 +883,10 @@ final class XcodeArchiveExtractionTests: XCTestCase {
         XCTAssertEqual(info.format, .xip)
         XCTAssertEqual(info.pbzx?.compression, .lzma)
         XCTAssertEqual(info.pbzx?.chunks.count, 1)
-        XCTAssertEqual(info.pbzx?.chunks.first?.isStored, false)
+        XCTAssertFalse(info.pbzx?.chunks.first?.isStored ?? true)
         XCTAssertEqual(
-            info.pbzx?.chunks.first?.originalSize, UInt64(XZTestFixtures.cpioLength)
+            info.pbzx?.chunks.first?.originalSize ?? 0,
+            UInt64(XZTestFixtures.cpioLength)
         )
 
         let destination = directory.appendingPathComponent("Toolchain", isDirectory: true)
@@ -981,7 +982,7 @@ final class XcodeArchiveExtractionTests: XCTestCase {
             XCTAssertEqual(info.format, .aea, name)
             let aea = try XCTUnwrap(info.aea)
             let expectedCompression: ArchiveCompression = compressionChar == "e" ? .lzfse : .zlib
-            XCTAssertEqual(aea.rootHeader?.compression, expectedCompression, name)
+            XCTAssertEqual(aea.rootHeader?.compression ?? .unknown, expectedCompression, name)
             XCTAssertEqual(aea.segments.count, 25, name)
             XCTAssertTrue(
                 aea.segments.contains { $0.compressedSize < $0.originalSize },
@@ -1054,8 +1055,8 @@ final class XcodeArchiveExtractionTests: XCTestCase {
         let aea = try XCTUnwrap(info.aea)
         XCTAssertEqual(aea.rootHeader?.compression, .lzma)
         XCTAssertEqual(aea.segments.count, 1)
-        XCTAssertEqual(aea.segments.first?.compressedSize, UInt32(xzData.count))
-        XCTAssertEqual(aea.segments.first?.originalSize, UInt32(payload.count))
+        XCTAssertEqual(aea.segments.first?.compressedSize ?? 0, UInt32(xzData.count))
+        XCTAssertEqual(aea.segments.first?.originalSize ?? 0, UInt32(payload.count))
 
         let destination = directory.appendingPathComponent("Toolchain", isDirectory: true)
         var progresses: [ArchiveExtractionProgress] = []
