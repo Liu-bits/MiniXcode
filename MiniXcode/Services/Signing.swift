@@ -3,13 +3,29 @@ import Foundation
 
 // MARK: - Apple ID login state
 
+/// 登录并自动申请签名材料的阶段（UI 直接显示）。
+public enum SigningStage: String, Equatable {
+    case connecting = "正在连接 Apple…"
+    case authenticating = "正在验证 Apple ID 邮箱和密码…"
+    case awaitingTwoFactor = "等待双重认证验证码…"
+    case verifyingCode = "正在校验双重认证验证码…"
+    case fetchingTeams = "正在读取开发者团队…"
+    case checkingCertificate = "正在检查并申请开发证书…"
+    case creatingAppID = "正在登记 App ID…"
+    case registeringDevice = "正在检查测试设备…"
+    case downloadingProfile = "正在下载描述文件…"
+    case finishing = "正在保存签名材料…"
+
+    public var displayText: String { rawValue }
+}
+
 public enum AppleIDLoginState: Equatable {
     case signedOut
-    /// The user asked to sign in, but no real Apple service is wired up yet.
-    /// This is deliberately not `signedIn`: we never fake a session.
-    case awaitingRealService(email: String)
-    /// Only reachable through `recordExternallyVerifiedSession`, i.e. after
-    /// a real Apple authentication flow (future work) has verified it.
+    /// 正在真实登录 / 自动申请签名材料；`stage` 说明当前步骤。
+    case signingIn(stage: SigningStage, email: String)
+    /// Apple 已接受邮箱和密码，正在等待双重认证验证码。
+    case awaitingTwoFactor(email: String, destination: String?)
+    /// 只有真实 Apple 登录成功后，或本机已导入完整有效材料时才进入。
     case signedIn(email: String, teamID: String?, isPaidDeveloper: Bool)
     case sessionExpired(email: String)
     case failed(message: String)
@@ -17,7 +33,8 @@ public enum AppleIDLoginState: Equatable {
     public var email: String? {
         switch self {
         case .signedOut, .failed: return nil
-        case .awaitingRealService(let email),
+        case .signingIn(_, let email),
+             .awaitingTwoFactor(let email, _),
              .signedIn(let email, _, _),
              .sessionExpired(let email):
             return email
@@ -29,6 +46,18 @@ public enum AppleIDLoginState: Equatable {
         return false
     }
 
+    public var isBusy: Bool {
+        switch self {
+        case .signingIn, .awaitingTwoFactor: return true
+        case .signedOut, .signedIn, .sessionExpired, .failed: return false
+        }
+    }
+
+    public var isAwaitingTwoFactor: Bool {
+        if case .awaitingTwoFactor = self { return true }
+        return false
+    }
+
     public var isPaidDeveloper: Bool {
         if case .signedIn(_, _, let isPaid) = self { return isPaid }
         return false
@@ -36,30 +65,93 @@ public enum AppleIDLoginState: Equatable {
 
     public var displayText: String {
         switch self {
-        case .signedOut: return "尚未导入完整签名材料"
-        case .awaitingRealService(let email):
-            return "\(email)：请导入证书和描述文件完成签名配置"
+        case .signedOut:
+            return "用 Apple ID 登录，自动获取开发证书与描述文件"
+        case .signingIn(let stage, let email):
+            return "\(email) · \(stage.displayText)"
+        case .awaitingTwoFactor(let email, _):
+            return "\(email) · 已发送双重认证验证码，请输入 6 位验证码"
         case .signedIn(let email, _, let isPaid):
             return isPaid
                 ? "\(email) · 签名材料已就绪（付费开发者有效期）"
                 : "\(email) · 签名材料已就绪（免费 Apple ID 有效期）"
-        case .sessionExpired(let email): return "\(email) 签名已过期，请更新证书和描述文件"
-        case .failed(let message): return "登录失败：\(message)"
+        case .sessionExpired(let email):
+            return "\(email) 签名已过期，请重新登录以更新证书和描述文件"
+        case .failed(let message):
+            return "登录失败：\(message)"
         }
     }
 }
 
 public enum SigningError: Error, Equatable, LocalizedError {
     case invalidEmail
-    case realServiceNotConnected
+    case emptyPassword
+    case invalidBundleIdentifier(String)
+    case invalidVerificationCode
+    case invalidCredentials
+    case accountLocked
+    case appSpecificPasswordRequired
+    case rateLimited
+    case serviceUnavailable
+    case network(String)
+    case anisetteUnavailable(String)
+    case protocolUnsupported(String)
+    case noTeams
+    case certificateIssuanceFailed(String)
+    case appIDFailed(String)
+    case deviceRegistrationFailed(String)
+    case provisioningProfileFailed(String)
+    case appleError(code: Int?, message: String)
+    case cancelled
     case invalidSlotDates
 
     public var errorDescription: String? {
         switch self {
-        case .invalidEmail: return "邮箱格式不正确"
-        case .realServiceNotConnected:
-            return "当前版本不支持 Apple ID 直接登录。请导入证书和描述文件完成签名配置。"
-        case .invalidSlotDates: return "到期时间早于签发时间"
+        case .invalidEmail:
+            return "邮箱格式不正确，请填写完整的 Apple ID 邮箱（例如 name@example.com）。"
+        case .emptyPassword:
+            return "请输入 Apple ID 密码。"
+        case .invalidBundleIdentifier(let value):
+            return "Bundle ID「\(value)」无效：需要形如 com.example.app 的反向域名（先创建项目或填写 Bundle ID）。"
+        case .invalidVerificationCode:
+            return "验证码不正确或已过期，请重新输入 6 位数字验证码。"
+        case .invalidCredentials:
+            return "Apple ID 邮箱或密码不正确。请检查后重试；如果你开启了双重认证，密码仍是 Apple ID 登录密码。"
+        case .accountLocked:
+            return "这个 Apple ID 已被锁定或停用，请先在 Apple 官方渠道解锁账号后再试。"
+        case .appSpecificPasswordRequired:
+            return "这个 Apple ID 要求使用 App 专用密码；目前登录流程支持 Apple ID 登录密码加双重认证验证码。"
+        case .rateLimited:
+            return "请求过于频繁，Apple 暂时限制了登录或申请，请稍等几分钟再试。"
+        case .serviceUnavailable:
+            return "Apple 服务暂时不可用，请稍后重试。"
+        case .network(let detail):
+            return "网络请求失败：\(detail)"
+        case .anisetteUnavailable(let detail):
+            return "无法从 Anisette 服务获取设备请求头：\(detail)。"
+                + "登录需要这一步（请求不包含邮箱或密码）；可在「高级」里更换 Anisette 服务地址后重试。"
+        case .protocolUnsupported(let detail):
+            return "Apple 返回了当前版本无法处理的响应：\(detail)"
+        case .noTeams:
+            return "这个 Apple ID 没有可用的开发者团队。请先在 Apple Developer 网站或 Xcode 里同意开发者协议。"
+        case .certificateIssuanceFailed(let detail):
+            return "开发证书申请失败：\(detail)"
+        case .appIDFailed(let detail):
+            return "App ID 登记失败：\(detail)"
+        case .deviceRegistrationFailed(let detail):
+            return "测试设备登记失败：\(detail)"
+        case .provisioningProfileFailed(let detail):
+            return "描述文件下载失败：\(detail)。如果这是第一次用这个账号，通常是因为账号下还没有登记任何测试设备："
+                + "请在「高级」里填写这台 iPhone 的 UDID，或先在 Xcode 里用同一 Apple ID 登录一次（会自动登记设备）。"
+        case .appleError(let code, let message):
+            if let code {
+                return "Apple 返回错误（\(code)）：\(message)"
+            }
+            return "Apple 返回错误：\(message)"
+        case .cancelled:
+            return "已取消登录。"
+        case .invalidSlotDates:
+            return "到期时间早于签发时间"
         }
     }
 }
@@ -185,60 +277,262 @@ public struct RenewalAssessment: Equatable {
 
 // MARK: - Manager
 
-/// Apple ID login state + certificate/profile slots + 7-day renewal logic.
+/// 用户主动勾选「记住登录」后保存到 Keychain 的内容。
+public struct RememberedLogin: Codable, Equatable {
+    public var email: String
+    public var password: String
+
+    public init(email: String, password: String) {
+        self.email = email
+        self.password = password
+    }
+}
+
+/// 登录并自动申请到的签名材料，交给 WorkspaceStore 写入沙盒与 Keychain。
+public struct SigningProvisionedMaterials: Equatable {
+    public var certificateData: Data
+    public var privateKeyData: Data
+    public var profileData: Data
+    public var certificateFileName: String
+    public var profileFileName: String
+    public var teamID: String
+    public var teamName: String
+    public var bundleIdentifier: String
+    public var isPaidDeveloper: Bool
+
+    public init(
+        certificateData: Data,
+        privateKeyData: Data,
+        profileData: Data,
+        certificateFileName: String,
+        profileFileName: String,
+        teamID: String,
+        teamName: String,
+        bundleIdentifier: String,
+        isPaidDeveloper: Bool
+    ) {
+        self.certificateData = certificateData
+        self.privateKeyData = privateKeyData
+        self.profileData = profileData
+        self.certificateFileName = certificateFileName
+        self.profileFileName = profileFileName
+        self.teamID = teamID
+        self.teamName = teamName
+        self.bundleIdentifier = bundleIdentifier
+        self.isPaidDeveloper = isPaidDeveloper
+    }
+}
+
+/// Apple ID 登录状态 + 自动申请证书/描述文件 + 槽位与 7 天续签提醒。
 ///
-/// Honest scope: `isRealAppleServiceConnected == false`. `attemptSignIn`
-/// validates the email and records the intent, then reports that no real
-/// Apple service is connected — it never collects a password and never
-/// pretends a session or certificate exists. Slot install/clear only
-/// manages local metadata for files the user provides.
+/// 真实范围：
+/// - `signIn` 通过 `AppleIDAuthBackend`（默认 `AppleIDAuthService`）跑真实
+///   GrandSlam 登录（SRP-6a）与双重认证，成功后自动读取团队、申请开发证书、
+///   登记 App ID、按需登记设备、下载开发描述文件并装入槽位。
+/// - 密码默认只在本次登录流程的内存里（含等待验证码的短时间），成功、失败、
+///   取消、退出都会清空；只有用户主动勾选「记住登录」时才存入 Keychain。
+/// - 任何一步失败都会映射成用户看得懂的错误，不假装登录成功。
 public final class SigningManager: ObservableObject {
     /// Free Apple ID provisioning profiles expire after 7 days.
     public static let freeProfileLifetimeDays = 7
     public static let paidProfileLifetimeDays = 365
     /// Start reminding this many days before expiry.
     public static let reminderLeadDays = 2
+    /// Keychain service 名（仅用户勾选「记住登录」时写入）。
+    public static let rememberedLoginService = "com.minixcode.appleid.login"
 
     @Published public private(set) var loginState: AppleIDLoginState
     @Published public private(set) var slots: [SigningSlot]
     @Published public private(set) var lastRenewalCheckAt: Date?
+    /// 等待验证码时 Apple 返回的待验证上下文（仅在内存里）。
+    @Published public private(set) var pendingTwoFactor: AppleIDPendingTwoFactor?
+    /// 验证码输错/网络失败时给用户的提示；不清空验证码输入状态，允许重试。
+    @Published public private(set) var verificationError: String?
+    /// 最近一次登录失败的结构化错误。
+    @Published public private(set) var lastError: SigningError?
+    /// 最近一次自动申请成功的时间。
+    @Published public private(set) var lastProvisionedAt: Date?
 
-    public let isRealAppleServiceConnected = false
+    public let isRealAppleServiceConnected = true
     public var serviceNotice: String {
-        "导入证书（.cer/.crt/.p12）和描述文件（.mobileprovision）后，"
-            + "App 会在本机解析名称、Team ID、Bundle ID 与到期时间并用于签名；"
-            + "不需要也不会保存 Apple ID 密码。"
+        "用 Apple ID 邮箱和密码登录后，App 会向 Apple 申请开发证书和描述文件并装入签名槽位。"
+            + "密码只用于本次登录，不写入日志；只有勾选「记住登录」才存入本机 Keychain。"
+            + "Anisette 只从你配置的服务获取设备请求头（请求不含邮箱或密码）。"
+            + "也可以从「高级：导入已有证书」手动导入证书和描述文件。"
     }
+
+    /// 自动申请成功后由 WorkspaceStore 落盘：写证书/描述文件到 Signing/ 并把
+    /// 证书私钥存入 Keychain。
+    public var onProvisionedMaterials: ((SigningProvisionedMaterials) -> Void)?
+
+    private let backend: AppleIDAuthBackend
+    private let secretStore: SecretStore
+    /// 仅在一次登录流程（含等待验证码）期间保存在内存里。
+    private var pendingEmail: String?
+    private var pendingPassword: String?
+    private var pendingRememberMe = false
+    private var pendingAnisetteServerURL: URL?
+    private var pendingBundleIdentifier: String?
+    private var pendingUDID = ""
+    private var pendingDeviceName = "MiniXcode Device"
+    /// 每次取消/重新登录递增；await 返回后代数不一致就丢弃结果。
+    private var loginGeneration = 0
 
     public init(
         slots: [SigningSlot] = SigningSlot.emptySlots,
-        loginState: AppleIDLoginState = .signedOut
+        loginState: AppleIDLoginState = .signedOut,
+        backend: AppleIDAuthBackend = AppleIDAuthService(),
+        secretStore: SecretStore = KeychainSecretStore()
     ) {
         // Normalise so every kind always has exactly one slot.
         self.slots = SigningSlotKind.allCases.map { kind in
             slots.first { $0.kind == kind } ?? .empty(kind)
         }
         self.loginState = loginState
+        self.backend = backend
+        self.secretStore = secretStore
     }
 
     // MARK: Login
 
-    /// Records a sign-in attempt. Fails honestly until a real Apple
-    /// authentication service is connected; takes no password by design.
+    /// 真实登录 + 自动准备签名材料。
+    /// - Parameters:
+    ///   - rememberMe: 只有 true 时才把邮箱和密码写入 Keychain。
+    ///   - anisetteServerURL: Anisette V1 服务地址（GET 返回设备请求头）。
+    ///   - bundleIdentifier: 要登记的 App ID；为 nil/无效时失败并提示。
+    ///   - udid: 可选。账号下没有设备时用来登记测试设备；留空则依赖已有设备。
+    @MainActor
     @discardableResult
-    public func attemptSignIn(email: String) -> Result<Void, SigningError> {
-        let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard Self.isPlausibleEmail(trimmed) else {
-            loginState = .failed(message: SigningError.invalidEmail.localizedDescription)
-            return .failure(.invalidEmail)
+    public func signIn(
+        email: String,
+        password: String,
+        rememberMe: Bool = false,
+        anisetteServerURL: URL,
+        bundleIdentifier: String? = nil,
+        udid: String = "",
+        deviceName: String = "MiniXcode Device"
+    ) async -> Result<Void, SigningError> {
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.isPlausibleEmail(trimmedEmail) else {
+            return fail(.invalidEmail)
         }
-        loginState = .awaitingRealService(email: trimmed)
-        return .failure(.realServiceNotConnected)
+        guard !password.isEmpty else {
+            return fail(.emptyPassword)
+        }
+        // 先校验 Bundle ID，避免登录成功后才发现没项目可申请描述文件。
+        let trimmedBundleID = bundleIdentifier?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard Self.isPlausibleBundleIdentifier(trimmedBundleID) else {
+            return fail(.invalidBundleIdentifier(trimmedBundleID))
+        }
+        loginGeneration += 1
+        let generation = loginGeneration
+        pendingEmail = trimmedEmail
+        pendingPassword = password
+        pendingRememberMe = rememberMe
+        pendingAnisetteServerURL = anisetteServerURL
+        pendingBundleIdentifier = trimmedBundleID
+        pendingUDID = udid.trimmingCharacters(in: .whitespacesAndNewlines)
+        pendingDeviceName = deviceName
+        pendingTwoFactor = nil
+        verificationError = nil
+        lastError = nil
+        loginState = .signingIn(stage: .connecting, email: trimmedEmail)
+
+        loginState = .signingIn(stage: .authenticating, email: trimmedEmail)
+        do {
+            let step = try await backend.authenticate(
+                email: trimmedEmail,
+                password: password,
+                anisetteServerURL: anisetteServerURL
+            )
+            guard isCurrent(generation) else { return .failure(.cancelled) }
+            switch step {
+            case .twoFactorRequired(let pending):
+                pendingTwoFactor = pending
+                loginState = .awaitingTwoFactor(
+                    email: trimmedEmail,
+                    destination: Self.twoFactorDestinationText(for: pending.authMode)
+                )
+                return .success(())
+            case .authenticated(let session):
+                return await completeProvisioning(
+                    session: session, generation: generation
+                )
+            }
+        } catch {
+            guard isCurrent(generation) else { return .failure(.cancelled) }
+            return fail(AppleIDErrorMapper.mapTransportError(error))
+        }
     }
 
-    /// For the future real auth flow only: call after Apple has actually
-    /// verified the session. Nothing in the current build calls this from
-    /// user input alone.
+    /// 提交 6 位双重认证验证码。验证通过后重新完成登录并继续自动申请签名材料。
+    /// 验证码错误/网络失败时保留在等待验证码状态并给出原因，可重试或取消。
+    @MainActor
+    @discardableResult
+    public func submitVerificationCode(_ code: String) async -> Result<Void, SigningError> {
+        guard let pending = pendingTwoFactor,
+              let email = pendingEmail,
+              let password = pendingPassword,
+              let serverURL = pendingAnisetteServerURL else {
+            return fail(.invalidVerificationCode)
+        }
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count == 6, trimmed.allSatisfy({ $0.isNumber }) else {
+            verificationError = SigningError.invalidVerificationCode.localizedDescription
+            return .failure(.invalidVerificationCode)
+        }
+        let generation = loginGeneration
+        verificationError = nil
+        lastError = nil
+        loginState = .signingIn(stage: .verifyingCode, email: email)
+        do {
+            let session = try await backend.verifyTwoFactorCode(
+                trimmed,
+                email: email,
+                password: password,
+                pending: pending,
+                anisetteServerURL: serverURL
+            )
+            guard isCurrent(generation) else { return .failure(.cancelled) }
+            pendingTwoFactor = nil
+            return await completeProvisioning(session: session, generation: generation)
+        } catch {
+            guard isCurrent(generation) else { return .failure(.cancelled) }
+            let mapped = AppleIDErrorMapper.mapTransportError(error)
+            pendingTwoFactor = pending
+            verificationError = mapped.localizedDescription
+            lastError = mapped
+            loginState = .awaitingTwoFactor(
+                email: email,
+                destination: Self.twoFactorDestinationText(for: pending.authMode)
+            )
+            return .failure(mapped)
+        }
+    }
+
+    /// 取消正在进行的登录/验证码/材料申请。内存里的密码立即清空，in-flight 结果丢弃。
+    public func cancelSignIn() {
+        guard loginState.isBusy else { return }
+        loginGeneration += 1
+        clearPendingSecrets()
+        pendingTwoFactor = nil
+        verificationError = nil
+        lastError = nil
+        loginState = .signedOut
+    }
+
+    /// 退出登录（不清除已记住的登录；忘记密码用 clearRememberedLogin）。
+    public func signOut() {
+        loginGeneration += 1
+        clearPendingSecrets()
+        pendingTwoFactor = nil
+        verificationError = nil
+        lastError = nil
+        loginState = .signedOut
+    }
+
+    /// 只有在真实 Apple 登录成功后（或本机导入的完整材料验证通过后）才能调用。
     public func recordExternallyVerifiedSession(
         email: String,
         teamID: String?,
@@ -263,8 +557,223 @@ public final class SigningManager: ObservableObject {
         loginState = .sessionExpired(email: email)
     }
 
-    public func signOut() {
-        loginState = .signedOut
+    // MARK: 记住登录（Keychain，仅用户主动勾选时调用）
+
+    @discardableResult
+    public func saveRememberedLogin(_ login: RememberedLogin) -> Bool {
+        guard let data = try? JSONEncoder().encode(login) else { return false }
+        return secretStore.save(
+            data,
+            service: Self.rememberedLoginService,
+            account: "credentials"
+        )
+    }
+
+    public func loadRememberedLogin() -> RememberedLogin? {
+        guard let data = secretStore.load(
+            service: Self.rememberedLoginService,
+            account: "credentials"
+        ), let login = try? JSONDecoder().decode(RememberedLogin.self, from: data),
+           !login.email.isEmpty, !login.password.isEmpty else {
+            return nil
+        }
+        return login
+    }
+
+    public func clearRememberedLogin() {
+        secretStore.delete(
+            service: Self.rememberedLoginService,
+            account: "credentials"
+        )
+    }
+
+    // MARK: 自动申请签名材料
+
+    @MainActor
+    private func completeProvisioning(
+        session: AppleIDServiceSession,
+        generation: Int
+    ) async -> Result<Void, SigningError> {
+        do {
+            loginState = .signingIn(stage: .fetchingTeams, email: session.email)
+            let teams = try await backend.fetchTeams(session: session)
+            guard isCurrent(generation) else { return .failure(.cancelled) }
+            guard let team = teams.first(where: { !$0.isFree }) ?? teams.first else {
+                return fail(.noTeams)
+            }
+
+            let bundleID = pendingBundleIdentifier ?? ""
+            guard Self.isPlausibleBundleIdentifier(bundleID) else {
+                return fail(.invalidBundleIdentifier(bundleID))
+            }
+
+            loginState = .signingIn(stage: .checkingCertificate, email: session.email)
+            let certificate = try await backend.ensureCertificate(
+                session: session, team: team, machineName: pendingDeviceName
+            )
+            guard isCurrent(generation) else { return .failure(.cancelled) }
+
+            loginState = .signingIn(stage: .creatingAppID, email: session.email)
+            let appIDID = try await backend.ensureAppID(
+                session: session, team: team, bundleIdentifier: bundleID
+            )
+            guard isCurrent(generation) else { return .failure(.cancelled) }
+
+            loginState = .signingIn(stage: .registeringDevice, email: session.email)
+            try await backend.addDeviceIfNeeded(
+                session: session,
+                team: team,
+                udid: pendingUDID,
+                name: pendingDeviceName
+            )
+            guard isCurrent(generation) else { return .failure(.cancelled) }
+
+            loginState = .signingIn(stage: .downloadingProfile, email: session.email)
+            let profile = try await backend.downloadProvisioningProfile(
+                session: session,
+                team: team,
+                appIDID: appIDID,
+                certificateID: certificate.identifier ?? ""
+            )
+            guard isCurrent(generation) else { return .failure(.cancelled) }
+
+            loginState = .signingIn(stage: .finishing, email: session.email)
+            guard let parsedCertificate = try? SigningMaterialParser.parseCertificate(
+                data: certificate.certificateData
+            ), parsedCertificate.commonName != nil else {
+                return fail(.certificateIssuanceFailed("Apple 返回的证书无法解析"))
+            }
+            guard let parsedProfile = try? SigningMaterialParser.parseProvisioningProfile(
+                data: profile.profileData
+            ), parsedProfile.teamID != nil else {
+                return fail(.provisioningProfileFailed("Apple 返回的描述文件无法解析"))
+            }
+
+            let now = Date()
+            let certificateFileName = "apple-development-\(team.id).cer"
+            let profileFileName = "minixcode-\(bundleID).mobileprovision"
+            let certificateResult = installSlot(
+                kind: .certificate,
+                displayName: parsedCertificate.commonName ?? "Apple Development 证书",
+                fileName: certificateFileName,
+                bundleIdentifier: nil,
+                teamID: parsedCertificate.organizationalUnit ?? team.id,
+                issuedAt: parsedCertificate.notBefore ?? now,
+                expiresAt: parsedCertificate.notAfter
+            )
+            if case .failure(let error) = certificateResult {
+                return fail(error)
+            }
+            let profileResult = installSlot(
+                kind: .provisioningProfile,
+                displayName: parsedProfile.name,
+                fileName: profileFileName,
+                bundleIdentifier: parsedProfile.bundleIdentifier ?? bundleID,
+                teamID: parsedProfile.teamID ?? team.id,
+                issuedAt: parsedProfile.createdAt ?? now,
+                expiresAt: parsedProfile.expiresAt
+            )
+            if case .failure(let error) = profileResult {
+                return fail(error)
+            }
+
+            let isPaid = !team.isFree
+            let materials = SigningProvisionedMaterials(
+                certificateData: certificate.certificateData,
+                privateKeyData: certificate.privateKeyData,
+                profileData: profile.profileData,
+                certificateFileName: certificateFileName,
+                profileFileName: profileFileName,
+                teamID: team.id,
+                teamName: team.name,
+                bundleIdentifier: bundleID,
+                isPaidDeveloper: isPaid
+            )
+            onProvisionedMaterials?(materials)
+
+            if pendingRememberMe, let email = pendingEmail, let password = pendingPassword {
+                _ = saveRememberedLogin(RememberedLogin(email: email, password: password))
+            }
+            clearPendingSecrets()
+            pendingTwoFactor = nil
+            verificationError = nil
+            lastError = nil
+            lastProvisionedAt = now
+            loginState = .signedIn(
+                email: session.email, teamID: team.id, isPaidDeveloper: isPaid
+            )
+            return .success(())
+        } catch {
+            guard isCurrent(generation) else { return .failure(.cancelled) }
+            return fail(AppleIDErrorMapper.mapTransportError(error))
+        }
+    }
+
+    // MARK: 内部工具
+
+    private func isCurrent(_ generation: Int) -> Bool {
+        generation == loginGeneration
+    }
+
+    private func clearPendingSecrets() {
+        pendingEmail = nil
+        pendingPassword = nil
+        pendingRememberMe = false
+        pendingAnisetteServerURL = nil
+        pendingBundleIdentifier = nil
+        pendingUDID = ""
+        pendingDeviceName = "MiniXcode Device"
+    }
+
+    @discardableResult
+    private func fail(_ error: SigningError) -> Result<Void, SigningError> {
+        clearPendingSecrets()
+        pendingTwoFactor = nil
+        verificationError = nil
+        lastError = error
+        loginState = .failed(message: error.localizedDescription)
+        return .failure(error)
+    }
+
+    public static func twoFactorDestinationText(for authMode: String) -> String? {
+        let mode = authMode.lowercased()
+        if mode.isEmpty || mode.contains("trusteddevice") {
+            return "受信任设备"
+        }
+        if mode.contains("secondaryauth") {
+            return "短信或其他受信任设备"
+        }
+        if mode.contains("repair") {
+            return "需要在 Apple 官方渠道修复账号"
+        }
+        return "受信任设备"
+    }
+
+    public static func isPlausibleBundleIdentifier(_ value: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 155, !trimmed.contains("..") else {
+            return false
+        }
+        let parts = trimmed.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count >= 2 else { return false }
+        // Apple Bundle ID 只允许 ASCII 字母、数字、连字符和句点（不允许下划线/中文）。
+        let asciiAlphanumerics = CharacterSet(
+            charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+        )
+        for part in parts {
+            guard !part.isEmpty, part.count <= 63 else { return false }
+            let scalars = part.unicodeScalars
+            guard let first = scalars.first,
+                  asciiAlphanumerics.contains(first) else {
+                return false
+            }
+            guard scalars.allSatisfy({
+                asciiAlphanumerics.contains($0) || $0 == "-"
+            }) else {
+                return false
+            }
+        }
+        return true
     }
 
     public static func isPlausibleEmail(_ value: String) -> Bool {

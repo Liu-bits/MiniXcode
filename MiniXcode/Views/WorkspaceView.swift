@@ -2350,8 +2350,18 @@ struct InspectorView: View {
     private var signingPane: some View {
         Form {
             Section("签名状态") {
-                Text(store.signingManager.loginState.displayText)
-                    .font(.subheadline)
+                HStack(spacing: 8) {
+                    if store.signingManager.loginState.isBusy {
+                        ProgressView().controlSize(.small)
+                    }
+                    Text(store.signingManager.loginState.displayText)
+                        .font(.subheadline)
+                }
+                if store.signingManager.loginState.isAwaitingTwoFactor {
+                    Text("请打开工具链页，在「签名」区输入 6 位双重认证验证码。")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
                 Text(store.signingManager.serviceNotice)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -2393,9 +2403,9 @@ struct InspectorView: View {
                 Button {
                     onOpenSlots()
                 } label: {
-                    Label("导入 / 更换签名材料…", systemImage: "square.and.arrow.down")
+                    Label("打开工具链「签名」区登录 / 管理证书…", systemImage: "person.crop.circle.badge.checkmark")
                 }
-                Text("在工具链页的「签名」区导入证书与描述文件，导入后本机会自动解析并建立签名状态。")
+                Text("在工具链页的「签名」区用 Apple ID 邮箱和密码登录，登录成功后会自动申请开发证书和描述文件；已有证书可在「高级：导入已有证书」里手动导入。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

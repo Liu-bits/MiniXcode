@@ -18,6 +18,15 @@ struct SlotsView: View {
     @State private var signingMessage: String?
     @State private var importError: String?
     @State private var showClearConfirm = false
+    // 登录表单：密码只在界面上保留到本次请求返回，不写入日志/文件。
+    @State private var appleIDEmail = ""
+    @State private var appleIDPassword = ""
+    @State private var rememberLogin = false
+    @State private var verificationCode = ""
+    @State private var showAdvancedImport = false
+    @State private var advancedAnisetteURL = ""
+    @State private var advancedUDID = ""
+    @State private var didLoadSigningFields = false
 
     private enum ImportTarget {
         case archive
@@ -41,6 +50,7 @@ struct SlotsView: View {
             }
             .navigationTitle("工具链")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear { loadSigningFieldsIfNeeded() }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
@@ -201,34 +211,40 @@ struct SlotsView: View {
         }
     }
 
-    // MARK: - 签名（SigningManager）
+    // MARK: - 签名（Apple ID 登录主流程 + 高级：导入已有证书）
 
     private var signingSection: some View {
         Section {
-            HStack(spacing: 8) {
-                Image(systemName: store.signingReady
-                    ? "checkmark.seal.fill" : "seal")
-                    .foregroundStyle(store.signingReady
-                        ? Color.green : Color.secondary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(signingSummaryTitle)
-                        .font(.subheadline.weight(.medium))
-                    Text(signingSummaryMessage)
+            signingStatusRow
+            if store.signingManager.loginState.isBusy {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text(store.signingManager.loginState.displayText)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("取消", role: .destructive) {
+                        cancelSigning()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
             }
-            ForEach(store.signingManager.slots) { slot in
-                signingSlotRow(slot)
+            if store.signingManager.pendingTwoFactor != nil {
+                verificationCodeForm
+            } else {
+                appleIDLoginForm
             }
-            if let signingMessage {
-                Text(signingMessage)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            if case .signedIn = store.signingManager.loginState {
+                signedInActions
+            }
+            ForEach(store.signingManager.slots) { slot in
+                compactSlotRow(slot)
             }
             Text(store.signingManager.renewalAssessment().message)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            advancedImportSection
         } header: {
             Text("签名")
         } footer: {
@@ -236,20 +252,270 @@ struct SlotsView: View {
         }
     }
 
+    private var signingStatusRow: some View {
+        HStack(spacing: 8) {
+            Image(systemName: store.signingReady
+                ? "checkmark.seal.fill" : "seal")
+                .foregroundStyle(store.signingReady
+                    ? Color.green : Color.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(signingSummaryTitle)
+                    .font(.subheadline.weight(.medium))
+                Text(store.signingManager.loginState.displayText)
+                    .font(.caption)
+                    .foregroundStyle(loginStateColor)
+            }
+        }
+    }
+
+    private var loginStateColor: Color {
+        switch store.signingManager.loginState {
+        case .failed, .sessionExpired:
+            return .red
+        case .signedIn:
+            return .secondary
+        case .signedOut, .signingIn, .awaitingTwoFactor:
+            return .secondary
+        }
+    }
+
+    private var appleIDLoginForm: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("Apple ID 邮箱", text: $appleIDEmail)
+                .textContentType(.username)
+                .keyboardType(.emailAddress)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .disabled(store.signingManager.loginState.isBusy)
+            SecureField("Apple ID 密码", text: $appleIDPassword)
+                .textContentType(.password)
+                .disabled(store.signingManager.loginState.isBusy)
+            Toggle("记住登录（密码存入本机 Keychain）", isOn: $rememberLogin)
+                .font(.caption)
+                .disabled(store.signingManager.loginState.isBusy)
+                .onChange(of: rememberLogin) { newValue in
+                    if !newValue, store.signingManager.loadRememberedLogin() != nil {
+                        store.forgetRememberedSigningLogin()
+                        signingMessage = "已取消记住登录，并从 Keychain 删除了保存的密码。"
+                    }
+                }
+            Button {
+                startSigning()
+            } label: {
+                Label(
+                    store.signingManager.loginState.isSignedIn
+                        ? "重新登录并更新签名材料" : "登录",
+                    systemImage: "person.crop.circle.badge.checkmark"
+                )
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(
+                store.signingManager.loginState.isBusy
+                    || appleIDEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || appleIDPassword.isEmpty
+            )
+            if store.currentProject == nil {
+                Text("还没有打开项目：请先创建或打开一个项目，登录后会自动为它的 Bundle ID 申请描述文件。")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            Text("密码只用于本次 Apple 登录请求，不写入日志，也不会上传到 Apple 之外的任何服务器。默认不保存；只有打开上面的「记住登录」才会存入本机 Keychain。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var verificationCodeForm: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("双重认证验证码")
+                .font(.subheadline.weight(.medium))
+            Text("Apple 已向\(twoFactorDestinationText)发送验证码。请查看受信任设备，输入 6 位数字验证码。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack {
+                TextField("6 位验证码", text: $verificationCode)
+                    .keyboardType(.numberPad)
+                    .textContentType(.oneTimeCode)
+                    .onChange(of: verificationCode) { newValue in
+                        verificationCode = String(newValue.filter(\.isNumber).prefix(6))
+                    }
+                Button("验证") {
+                    submitVerificationCode()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(verificationCode.count != 6)
+            }
+            if let error = store.signingManager.verificationError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+            Text("验证码错误可以重新输入；点上面的「取消」会立即清空内存里的密码并退出登录流程。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var signedInActions: some View {
+        HStack {
+            if store.signingManager.loadRememberedLogin() != nil {
+                Button("忘记已保存的密码") {
+                    store.forgetRememberedSigningLogin()
+                    rememberLogin = false
+                    appleIDPassword = ""
+                    signingMessage = "已从 Keychain 删除保存的密码。"
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            Spacer()
+            Button("退出登录", role: .destructive) {
+                store.signOut()
+                appleIDPassword = ""
+                verificationCode = ""
+                signingMessage = nil
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .font(.caption)
+    }
+
+    private var twoFactorDestinationText: String {
+        guard let pending = store.signingManager.pendingTwoFactor else {
+            return "受信任设备"
+        }
+        return SigningManager.twoFactorDestinationText(for: pending.authMode)
+            ?? "受信任设备"
+    }
+
+    private var advancedImportSection: some View {
+        DisclosureGroup("高级：导入已有证书", isExpanded: $showAdvancedImport) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("普通使用不需要这一步。只有你已经持有 .cer/.p12 证书和 .mobileprovision 描述文件时，才在这里手动导入。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                ForEach(store.signingManager.slots) { slot in
+                    signingSlotRow(slot)
+                }
+                if let signingMessage {
+                    Text(signingMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Divider()
+                Text("Anisette 服务地址")
+                    .font(.caption.weight(.medium))
+                TextField("https://ani.sidestore.io", text: $advancedAnisetteURL)
+                    .font(.caption)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                Text("测试设备 UDID（可选）")
+                    .font(.caption.weight(.medium))
+                TextField("账号下还没有登记任何设备时填写", text: $advancedUDID)
+                    .font(.caption)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("保存高级设置") {
+                    store.updateSigningSettings(
+                        anisetteServerURL: advancedAnisetteURL,
+                        udid: advancedUDID
+                    )
+                    advancedAnisetteURL = store.signingAnisetteServerURL
+                    advancedUDID = store.signingUDID
+                    signingMessage = "已保存高级设置（不含密码）。"
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                Text("Anisette 只提供设备请求头，不接收邮箱或密码；默认使用 https://ani.sidestore.io。iOS 不允许 App 读取本机 UDID：如果账号下没有登记过设备，描述文件会下载失败，此时需要在这里填 UDID，或先在 Xcode 里用同一 Apple ID 登录一次。\n免费 Apple ID 账号下已有旧开发证书时，App 取不到旧证书私钥，会先吊销旧开发证书再申请新证书。登录只支持 Apple ID 登录密码加双重认证验证码。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.subheadline)
+    }
+
     private var signingSummaryTitle: String {
         if store.signingReady { return "签名材料已就绪" }
         if case .sessionExpired = store.signingManager.loginState {
             return "签名材料已过期"
         }
-        return "尚未导入完整签名材料"
+        if store.signingManager.loginState.isSignedIn {
+            return "已登录，签名材料还在准备中"
+        }
+        return "用 Apple ID 登录以获取签名材料"
     }
 
-    private var signingSummaryMessage: String {
-        if store.signingReady { return store.signingManager.loginState.displayText }
-        if case .sessionExpired = store.signingManager.loginState {
-            return store.signingManager.loginState.displayText
+    private func compactSlotRow(_ slot: SigningSlot) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: slot.kind == .certificate
+                ? "checkmark.seal.fill" : "doc.badge.gearshape.fill")
+                .foregroundStyle(signingSlotColor(slot))
+            Text(slot.kind.displayName)
+                .font(.caption)
+            Spacer()
+            Text(slot.isInstalled ? signingSlotText(slot) : "未获取")
+                .font(.caption)
+                .foregroundStyle(signingSlotColor(slot))
+            if slot.isInstalled {
+                Text(slot.displayName)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
         }
-        return "导入证书和描述文件后即可用于签名，不需要在这里输入 Apple ID 密码。"
+    }
+
+    private func loadSigningFieldsIfNeeded() {
+        guard !didLoadSigningFields else { return }
+        didLoadSigningFields = true
+        advancedAnisetteURL = store.signingAnisetteServerURL
+        advancedUDID = store.signingUDID
+        if let saved = store.signingManager.loadRememberedLogin() {
+            appleIDEmail = saved.email
+            appleIDPassword = saved.password
+            rememberLogin = true
+        }
+    }
+
+    private func startSigning() {
+        let email = appleIDEmail
+        let password = appleIDPassword
+        let remember = rememberLogin
+        verificationCode = ""
+        signingMessage = nil
+        importError = nil
+        Task { @MainActor in
+            _ = await store.signIn(email: email, password: password, rememberMe: remember)
+            // 一次登录请求结束后界面不再保留密码；等待验证码期间由内存状态机暂存，
+            // 取消/成功/失败都会清空。
+            switch store.signingManager.loginState {
+            case .signedIn, .awaitingTwoFactor, .failed:
+                appleIDPassword = ""
+            default:
+                break
+            }
+        }
+    }
+
+    private func submitVerificationCode() {
+        let code = verificationCode
+        verificationCode = ""
+        Task { @MainActor in
+            _ = await store.submitSigningVerificationCode(code)
+            if store.signingManager.loginState.isSignedIn {
+                appleIDPassword = ""
+            }
+        }
+    }
+
+    private func cancelSigning() {
+        store.cancelSigning()
+        appleIDPassword = ""
+        verificationCode = ""
     }
 
     private func signingSlotRow(_ slot: SigningSlot) -> some View {
