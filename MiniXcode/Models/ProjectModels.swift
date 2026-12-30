@@ -5,6 +5,8 @@ import Foundation
 /// 符合 Error，不能直接用 String 装 localizedDescription。
 private struct ArchiveFailure: Error {
     var message: String
+    /// 用户主动取消（XcodeArchiveError.cancelled），不是真实失败。
+    var isCancelled: Bool = false
 }
 
 // MARK: - 文件树节点
@@ -144,7 +146,7 @@ enum ArchiveWorkflowState: Equatable {
     case inspecting(fileName: String)
     /// inspect 真解析完成，archiveInfo / extractionPlan 已填充，可提取。
     case inspected
-    case extracting(fraction: Double, currentPath: String)
+    case extracting(progress: ArchiveExtractionProgress)
     case clearing
     case failed(message: String)
 
@@ -199,21 +201,46 @@ final class CancellationFlag {
     }
 }
 
-/// 提取进度节流：文件成千上万，不能每个文件都往主线程发更新。
+/// 提取进度节流：扫描/写出会回调成千上万次，不能每次都刷主线程。
+/// 阶段切换必报；同一阶段内进度推进 ≥0.5% 或距上次 ≥0.25 秒才放行，
+/// 避免主线程被频繁刷新卡住。
 final class ExtractionProgressReporter {
     private let lock = NSLock()
+    private var lastPhase: ArchiveExtractionPhase?
     private var lastFraction = -1.0
+    private var lastScannedEntryCount = -1
+    private var lastReportTime: TimeInterval = 0
 
-    func shouldReport(fraction: Double) -> Bool {
+    func shouldReport(_ progress: ArchiveExtractionProgress) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        // 进度单调：1.0 只报一次，避免末尾零字节条目反复刷新主线程。
-        guard fraction > lastFraction else { return false }
-        guard fraction - lastFraction >= 0.01 || fraction >= 1 else {
-            return false
+        let now = Date().timeIntervalSinceReferenceDate
+        if lastPhase != progress.phase {
+            lastPhase = progress.phase
+            lastFraction = progress.fraction
+            lastScannedEntryCount = progress.scannedEntryCount
+            lastReportTime = now
+            return true
         }
-        lastFraction = fraction
-        return true
+        guard progress.fraction >= lastFraction else {
+            // 同一阶段进度不应回退；万一发生也放行，避免界面停在旧值。
+            lastFraction = progress.fraction
+            lastReportTime = now
+            return true
+        }
+        let finished = progress.fraction >= 1 && lastFraction < 1
+        let changed = progress.fraction > lastFraction
+            || progress.scannedEntryCount != lastScannedEntryCount
+        guard changed else { return false }
+        if finished
+            || progress.fraction - lastFraction >= 0.005
+            || now - lastReportTime >= 0.25 {
+            lastFraction = progress.fraction
+            lastScannedEntryCount = progress.scannedEntryCount
+            lastReportTime = now
+            return true
+        }
+        return false
     }
 }
 
@@ -317,6 +344,9 @@ final class WorkspaceStore: ObservableObject {
     @Published var archiveState: ArchiveWorkflowState = .idle
     @Published var githubImportState: GitHubImportState = .idle
     @Published var zipImportState: ProjectZipImportState = .idle
+    /// 高级设置：Anisette V1 服务地址与可选 UDID（不含密码）。
+    @Published var signingAnisetteServerURL: String = AppleIDAuthService.defaultAnisetteServer
+    @Published var signingUDID: String = ""
 
     private var loadedProjectID: UUID?
     private var cancellables: Set<AnyCancellable> = []
@@ -403,6 +433,10 @@ final class WorkspaceStore: ObservableObject {
         )
         self.toolchainRoot = toolchainRoot
         self.archiveSlots = Self.restoredSlots(under: toolchainRoot)
+        signingManager.onProvisionedMaterials = { [weak self] materials in
+            self?.storeProvisionedMaterials(materials) ?? false
+        }
+        loadSigningSettings()
         loadSigningSlots()
         subscribe()
         syncSigningSlot()
@@ -2719,22 +2753,175 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    /// 只收邮箱、不收密码；真服务未接入时如实返回失败原因。
+    /// 用 Apple ID 邮箱 + 密码真登录，成功后自动申请证书/描述文件并装入槽位。
+    @MainActor
     @discardableResult
-    func attemptSignIn(email: String) -> String {
-        switch signingManager.attemptSignIn(email: email) {
-        case .success:
-            return signingManager.loginState.displayText
-        case .failure(let error):
-            log(.warning, error.localizedDescription)
-            return error.localizedDescription
+    func signIn(email: String, password: String, rememberMe: Bool) async -> String {
+        let trimmedURL = signingAnisetteServerURL
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = AppleIDAuthService.defaultAnisetteServer
+        var serverURL = URL(string: trimmedURL)
+        if serverURL?.host == nil || !["http", "https"].contains(serverURL?.scheme?.lowercased() ?? "") {
+            if !trimmedURL.isEmpty {
+                log(.warning, "Anisette 服务地址无效，已改用默认地址 \(fallback)。")
+            }
+            serverURL = URL(string: fallback)
         }
+        let anisetteURL = serverURL ?? URL(string: fallback)!
+
+        let outcome = await signingManager.signIn(
+            email: email,
+            password: password,
+            rememberMe: rememberMe,
+            anisetteServerURL: anisetteURL,
+            bundleIdentifier: currentProject?.bundleIdentifier,
+            udid: signingUDID,
+            deviceName: "MiniXcode"
+        )
+        switch outcome {
+        case .failure(let error):
+            if error != .cancelled {
+                log(.warning, error == .invalidCredentials ? "Apple ID 邮箱或密码不正确。" : error.localizedDescription)
+            }
+            return error.localizedDescription
+        case .success:
+            switch signingManager.loginState {
+            case .awaitingTwoFactor:
+                log(.info, "Apple 已接受邮箱和密码，请查看受信任设备并输入 6 位验证码。")
+                return signingManager.loginState.displayText
+            case .signedIn(let signedInEmail, let teamID, _):
+                let message = "Apple ID 登录成功：\(signedInEmail)"
+                    + (teamID.map { "（Team \($0)）" } ?? "")
+                    + "，开发证书与描述文件已自动申请并装入槽位。"
+                log(.success, message)
+                return message
+            default:
+                return signingManager.loginState.displayText
+            }
+        }
+    }
+
+    /// 提交双重认证验证码；成功后继续自动申请签名材料。
+    @MainActor
+    @discardableResult
+    func submitSigningVerificationCode(_ code: String) async -> String {
+        let outcome = await signingManager.submitVerificationCode(code)
+        switch outcome {
+        case .failure(let error):
+            if error != .cancelled {
+                log(.warning, error.localizedDescription)
+            }
+            return error.localizedDescription
+        case .success:
+            if let email = signingManager.loginState.email, signingManager.loginState.isSignedIn {
+                let message = "双重认证通过：\(email)，开发证书与描述文件已自动申请并装入槽位。"
+                log(.success, message)
+                return message
+            }
+            return signingManager.loginState.displayText
+        }
+    }
+
+    func cancelSigning() {
+        signingManager.cancelSignIn()
+        log(.info, "已取消 Apple ID 登录，内存中的密码已清空。")
     }
 
     func signOut() {
         signingManager.signOut()
-        log(.info, "已清除本机签名会话。")
+        log(.info, "已退出 Apple ID 登录。")
     }
+
+    func forgetRememberedSigningLogin() {
+        signingManager.clearRememberedLogin()
+        log(.info, "已从 Keychain 删除记住的 Apple ID 登录。")
+    }
+
+    // MARK: 签名高级设置（Anisette 地址 / UDID，不含密码）
+
+    private struct SigningSettings: Codable {
+        var anisetteServerURL: String
+        var udid: String
+    }
+
+    private var signingSettingsURL: URL {
+        toolchainRoot.appendingPathComponent("signing-settings.json")
+    }
+
+    private func loadSigningSettings() {
+        guard let data = try? Data(contentsOf: signingSettingsURL),
+              let settings = try? JSONDecoder().decode(SigningSettings.self, from: data) else {
+            return
+        }
+        if !settings.anisetteServerURL.isEmpty {
+            signingAnisetteServerURL = settings.anisetteServerURL
+        }
+        signingUDID = settings.udid
+    }
+
+    private func persistSigningSettings() {
+        do {
+            try FileManager.default.createDirectory(
+                at: toolchainRoot, withIntermediateDirectories: true
+            )
+            let settings = SigningSettings(
+                anisetteServerURL: signingAnisetteServerURL,
+                udid: signingUDID
+            )
+            try JSONEncoder().encode(settings).write(
+                to: signingSettingsURL, options: [.atomic]
+            )
+        } catch {
+            log(.warning, "签名高级设置保存失败：\(error.localizedDescription)")
+        }
+    }
+
+    func updateSigningSettings(anisetteServerURL: String, udid: String) {
+        let trimmedURL = anisetteServerURL
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveURL = trimmedURL.isEmpty
+            ? AppleIDAuthService.defaultAnisetteServer : trimmedURL
+        let trimmedUDID = udid.trimmingCharacters(in: .whitespacesAndNewlines)
+        if signingAnisetteServerURL != effectiveURL {
+            signingAnisetteServerURL = effectiveURL
+        }
+        if signingUDID != trimmedUDID {
+            signingUDID = trimmedUDID
+        }
+        persistSigningSettings()
+    }
+
+    /// 自动申请成功：证书/描述文件写入沙盒 Signing/，私钥（不是 Apple ID 密码）
+    /// 存入 Keychain。任一步失败返回 false，由 SigningManager 回滚槽位并报告失败。
+    private func storeProvisionedMaterials(_ materials: SigningProvisionedMaterials) -> Bool {
+        do {
+            try FileManager.default.createDirectory(
+                at: signingFilesDirectory, withIntermediateDirectories: true
+            )
+            let certificateURL = signingFilesDirectory
+                .appendingPathComponent(materials.certificateFileName)
+            let profileURL = signingFilesDirectory
+                .appendingPathComponent(materials.profileFileName)
+            try materials.certificateData.write(to: certificateURL, options: [.atomic])
+            try materials.profileData.write(to: profileURL, options: [.atomic])
+        } catch {
+            log(.warning, "自动申请的签名材料写入沙盒失败：\(error.localizedDescription)")
+            return false
+        }
+        let keySaved = KeychainSecretStore().save(
+            materials.privateKeyData,
+            service: WorkspaceStore.signingPrivateKeyService,
+            account: materials.teamID
+        )
+        if keySaved {
+            log(.info, "开发证书、描述文件已存入 App 沙盒，证书私钥已存入 Keychain。")
+            return true
+        }
+        log(.warning, "证书私钥写入 Keychain 失败，本次登录按失败处理。")
+        return false
+    }
+
+    static let signingPrivateKeyService = "com.minixcode.signing.privatekey"
 
     // MARK: 签名材料导入/移除（证书 .cer/.p12、描述文件 .mobileprovision）
 
@@ -2831,6 +3018,12 @@ final class WorkspaceStore: ObservableObject {
                 at: signingFilesDirectory.appendingPathComponent(fileName)
             )
         }
+        if kind == .certificate, let teamID = slot.teamID {
+            KeychainSecretStore().delete(
+                service: WorkspaceStore.signingPrivateKeyService,
+                account: teamID
+            )
+        }
         signingManager.clearSlot(kind: kind)
         persistSigningSlots()
         syncSigningSessionFromImportedMaterials()
@@ -2844,6 +3037,11 @@ final class WorkspaceStore: ObservableObject {
         let profile = signingManager.slot(for: .provisioningProfile)
         guard certificate.isInstalled, profile.isInstalled else {
             signingManager.signOut()
+            return
+        }
+        // 已通过真实 Apple ID 登录拿到签名材料：不要用导入材料的合成会话覆盖登录邮箱。
+        if signingManager.loginState.isSignedIn {
+            syncSigningSlot()
             return
         }
         let teamID = profile.teamID ?? certificate.teamID
@@ -3320,7 +3518,7 @@ final class WorkspaceStore: ObservableObject {
             installedAt: ready ? Date() : nil,
             notes: ready
                 ? "证书与描述文件已导入签名管理器"
-                : "在「工具链」页签名区导入证书与描述文件"
+                : "在「工具链」页签名区用 Apple ID 登录，或导入证书与描述文件"
         )
         archiveSlots = ArchiveSlotCatalog.applying(slot, to: archiveSlots)
         saveManifest()
@@ -3486,7 +3684,11 @@ final class WorkspaceStore: ObservableObject {
         let flag = CancellationFlag()
         extractionCancellation = flag
         lastError = nil
-        archiveState = .extracting(fraction: 0, currentPath: "扫描内层条目…")
+        archiveState = .extracting(progress: ArchiveExtractionProgress(
+            phase: .scanning,
+            currentPath: "准备扫描内层条目…",
+            fraction: 0
+        ))
         slotsBeforeExtraction = archiveSlots
         for kind in [ArchiveSlotKind.sdk, .frameworks, .swiftStandardLibrary] {
             updateSlot(ArchiveSlot(
@@ -3507,7 +3709,7 @@ final class WorkspaceStore: ObservableObject {
                     to: root,
                     isCancelled: { flag.isCancelled },
                     progress: { progress in
-                        guard reporter.shouldReport(fraction: progress.fraction) else { return }
+                        guard reporter.shouldReport(progress) else { return }
                         DispatchQueue.main.async {
                             store.updateExtractionProgress(progress)
                         }
@@ -3515,7 +3717,10 @@ final class WorkspaceStore: ObservableObject {
                 )
                 result = .success(report)
             } catch {
-                result = .failure(ArchiveFailure(message: error.localizedDescription))
+                result = .failure(ArchiveFailure(
+                    message: error.localizedDescription,
+                    isCancelled: (error as? XcodeArchiveError) == XcodeArchiveError.cancelled
+                ))
             }
             await MainActor.run { store.finishExtract(result, info: info) }
         }
@@ -3523,9 +3728,7 @@ final class WorkspaceStore: ObservableObject {
 
     private func updateExtractionProgress(_ progress: ArchiveExtractionProgress) {
         guard case .extracting = archiveState else { return }
-        archiveState = .extracting(
-            fraction: progress.fraction, currentPath: progress.currentPath
-        )
+        archiveState = .extracting(progress: progress)
         for kind in [ArchiveSlotKind.sdk, .frameworks, .swiftStandardLibrary] {
             if var slot = ArchiveSlotCatalog.slot(kind, in: archiveSlots) {
                 slot.state = .extracting(progress: progress.fraction)
@@ -3578,23 +3781,30 @@ final class WorkspaceStore: ObservableObject {
             }
         case .failure(let failure):
             let message = failure.message
-            if message.contains("已取消") {
-                if let previousSlots {
-                    archiveSlots = previousSlots
-                    syncSigningSlot()
-                }
+            if failure.isCancelled {
+                archiveSlots = previousSlots ?? ArchiveSlotCatalog.defaultSlots()
+                syncSigningSlot()
                 saveManifest()
                 archiveState = archiveInfo == nil ? .idle : .inspected
-                log(.info, "提取已取消，已保留原有工具链状态。")
+                log(.info, "提取已取消，已删除未完成的临时文件，并保留原有工具链状态。")
                 return
             }
-            for kind in [ArchiveSlotKind.sdk, .frameworks, .swiftStandardLibrary] {
-                updateSlot(ArchiveSlot(
-                    kind: kind,
-                    state: .failed(reason: message),
-                    sourceArchiveName: info.fileName,
-                    sourceFormat: info.format
-                ))
+            let hadReadyToolchain = previousSlots?.contains { slot in
+                slot.isReady && slot.kind != .signingTools
+            } ?? false
+            if let previousSlots, hadReadyToolchain {
+                // 新包提取失败时原工具链文件没有被改动，保持原槽位可用。
+                archiveSlots = previousSlots
+                syncSigningSlot()
+            } else {
+                for kind in [ArchiveSlotKind.sdk, .frameworks, .swiftStandardLibrary] {
+                    updateSlot(ArchiveSlot(
+                        kind: kind,
+                        state: .failed(reason: message),
+                        sourceArchiveName: info.fileName,
+                        sourceFormat: info.format
+                    ))
+                }
             }
             saveManifest()
             archiveState = .failed(message: message)

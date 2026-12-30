@@ -147,21 +147,36 @@ final class ArchiveTests: XCTestCase {
         XCTAssertFalse(restored.slot(for: .certificate).isInstalled)
     }
 
-    func testSignInIsHonestAboutMissingRealService() {
+    func testSignInRejectsInvalidInputBeforeContactingApple() async {
         let manager = SigningManager()
-        XCTAssertFalse(manager.isRealAppleServiceConnected)
+        XCTAssertTrue(manager.isRealAppleServiceConnected)
+        let server = URL(string: "https://ani.example")!
 
-        let result = manager.attemptSignIn(email: "dev@example.com")
-        guard case .failure(let error) = result else {
-            return XCTFail("sign-in must not fake success without a real service")
+        let badEmail = await manager.signIn(
+            email: "not-an-email", password: "secret",
+            anisetteServerURL: server, bundleIdentifier: "com.example.app"
+        )
+        guard case .failure(.invalidEmail) = badEmail else {
+            return XCTFail("invalid email should be rejected, got \(badEmail)")
         }
-        XCTAssertEqual(error, .realServiceNotConnected)
         XCTAssertFalse(manager.loginState.isSignedIn)
-        XCTAssertEqual(manager.loginState.email, "dev@example.com")
 
-        guard case .failure(.invalidEmail) = manager.attemptSignIn(email: "not-an-email") else {
-            return XCTFail("invalid email should be rejected")
+        let emptyPassword = await manager.signIn(
+            email: "dev@example.com", password: "",
+            anisetteServerURL: server, bundleIdentifier: "com.example.app"
+        )
+        guard case .failure(.emptyPassword) = emptyPassword else {
+            return XCTFail("empty password should be rejected, got \(emptyPassword)")
         }
+
+        let missingBundleID = await manager.signIn(
+            email: "dev@example.com", password: "secret",
+            anisetteServerURL: server, bundleIdentifier: nil
+        )
+        guard case .failure(.invalidBundleIdentifier(_)) = missingBundleID else {
+            return XCTFail("missing bundle ID should be rejected, got \(missingBundleID)")
+        }
+        XCTAssertFalse(manager.loginState.isSignedIn)
     }
 
     // MARK: Breakpoints & stepping state machine

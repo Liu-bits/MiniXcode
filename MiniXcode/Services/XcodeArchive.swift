@@ -14,7 +14,38 @@
 //  - 签名链校验（AEA ECDSA / xar RSA）本文件尚未实现：证书链会被解析并
 //    展示，但 info.warnings 与提取计划会明说「未校验」，绝不假装已验签。
 //    接入 Security/CryptoKit 后应在 extract 前补上这一步。
-//  - 依赖 Foundation + 系统 Compression 框架（LZFSE/LZMA/zlib 解压），iOS 16+。
+//  - 依赖 Foundation + 系统 Compression 框架（LZFSE / zlib / LZ4 及非 XZ
+//    的 LZMA 解压）与内置 XZStreamDecoder（pbzx/AEA 的 XZ 流），iOS 16+。
+//
+//  协议来源与许可核对（2026-12，只参考协议事实与流程思路，独立实现）：
+//  - libNeoAppleArchive（https://github.com/0xilis/libNeoAppleArchive，
+//    MIT License，Copyright (c) 2024 Snoolie K）：核对 AA01 条目头
+//    （magic、u16 头长、3 字节键+类型、字段后 blob 顺序）、AEA profile 0
+//    布局（签名+key seed、main salt、root header MAC/数据、cluster 段头表
+//    与 HMAC 区、segment 头 8 字节+校验和）和 profile 编号。
+//  - kinnay/AEA（https://github.com/kinnay/AEA，MIT License，
+//    Copyright (c) 2024 Yannik Marchand）：核对 AEA 容器/分段/簇布局、
+//    checksum/compression 算法编号和「压缩后不小于原始大小则原样存放」。
+//  - mrowlinson/applearchive-cleanroom（0BSD License，
+//    Copyright (c) 2026 Michael Rowlinson）：核对 pbzx 分块与 XZ 流格式事实。
+//  - zhangyoufu/unpbzx（https://github.com/zhangyoufu/unpbzx，MIT License，
+//    Copyright (c) 2018 Youfu Zhang）：核对 pbzx 块头、原样存放判定与
+//    pbzx 块内为 XZ 流的协议事实。
+//  - MobAI-App/iosbox（https://github.com/MobAI-App/iosbox，MIT License，
+//    Copyright (c) 2026 MobAI-App）：核对 .xip 的 xar -> Content -> pbzx ->
+//    cpio 流程，以及边解码边上报进度的做法。
+//  - The .xz File Format 1.2.1（https://tukaani.org/xz/xz-file-format.txt，
+//    public domain）：核对 XZ Stream Header/Footer、Block、Index、Check 布局。
+//  - SWCompression（https://github.com/tsolomko/SWCompression，MIT License，
+//    Copyright (c) 2026 Timofey Solomko）：核对 XZ/LZMA2/LZMA 解码器结构与
+//    概率布局，详见 XZStreamDecoder.swift 文件头与 MIT 声明。
+//  - XZ Utils / LZMA SDK（XZ Utils 为 0BSD/public domain 系，LZMA SDK 为
+//    public domain）：核对 LZMA 范围编码与概率模型算法事实。
+//  未使用 GPL、非商用、source-available 或协议不明项目的代码。
+//
+//  进度与取消：扫描阶段逐条上报已扫描条目数、已处理字节/总字节、当前路径；
+//  写出阶段按文件块上报，界面按节流刷新；取消/失败只清理临时目录，
+//  不破坏原来已就绪的 SDK。
 //
 
 import Foundation
@@ -141,11 +172,28 @@ public struct ArchiveSHA256: Sendable {
     public init() {}
 
     public mutating func update(_ data: Data) {
+        guard !data.isEmpty else { return }
         totalLength &+= UInt64(data.count)
-        buffer.append(contentsOf: data)
-        while buffer.count >= 64 {
-            processBlock(Array(buffer.prefix(64)))
-            buffer.removeFirst(64)
+        // 线性时间：只在 buffer 里保留不足 64 字节的尾巴，完整块直接原地处理。
+        // 旧实现把整段追加进 buffer 再逐块 removeFirst(64)，对 1 MiB 段会
+        // 搬移约 8 GiB 内存（O(n²)），这是 AEA 扫描长时间停在 0% 的根因。
+        let bytes = [UInt8](data)
+        var index = 0
+        if !buffer.isEmpty {
+            let take = min(64 - buffer.count, bytes.count)
+            buffer.append(contentsOf: bytes[0..<take])
+            index += take
+            if buffer.count == 64 {
+                processBlock(buffer)
+                buffer.removeAll(keepingCapacity: true)
+            }
+        }
+        while index + 64 <= bytes.count {
+            processBlock(bytes, start: index)
+            index += 64
+        }
+        if index < bytes.count {
+            buffer.append(contentsOf: bytes[index..<bytes.count])
         }
     }
 
@@ -182,10 +230,10 @@ public struct ArchiveSHA256: Sendable {
         hash(data).map { String(format: "%02x", $0) }.joined()
     }
 
-    private mutating func processBlock(_ block: [UInt8]) {
+    private mutating func processBlock(_ block: [UInt8], start: Int = 0) {
         var w = [UInt32](repeating: 0, count: 64)
         for index in 0..<16 {
-            let offset = index * 4
+            let offset = start + index * 4
             w[index] = (UInt32(block[offset]) << 24)
                 | (UInt32(block[offset + 1]) << 16)
                 | (UInt32(block[offset + 2]) << 8)
@@ -357,6 +405,17 @@ public enum ArchiveStreamDecoder {
             break
         }
 
+        // 真实 .xip 的 pbzx 'x' 块和部分 AEA 'x' segment 是完整 XZ 容器，
+        // 系统 COMPRESSION_LZMA 不保证接受 XZ 头/CRC/索引，改用内置 XZ 解码器。
+        // 非 XZ magic 的 LZMA 数据仍回退系统 COMPRESSION_LZMA。
+        if compression == .lzma, XZStreamDecoder.hasXZMagic(data) {
+            let decoded = try XZStreamDecoder.decode(
+                data, expectedSize: expectedSize, context: context
+            )
+            try sink(decoded)
+            return
+        }
+
         var input = data
         if compression == .zlib, input.count >= 2, input[input.startIndex] == 0x78 {
             // xar TOC / pbz 'z' 是带 2 字节头的 zlib 流；
@@ -480,8 +539,7 @@ public enum ArchiveStreamDecoder {
 
     /// 数据是否以 XZ magic 开头（FD 37 7A 58 5A 00）。
     public static func looksLikeXZ(_ data: Data) -> Bool {
-        let magic: [UInt8] = [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]
-        return data.count >= magic.count && [UInt8](data.prefix(magic.count)) == magic
+        XZStreamDecoder.hasXZMagic(data)
     }
 }
 
@@ -491,8 +549,8 @@ public enum ArchiveStreamDecoder {
 public enum AEAProfile: Int, Codable, Equatable, Sendable, CaseIterable {
     case signedOnly = 0
     case symmetricKey = 1
-    case asymmetricKey = 2
-    case symmetricKeySigned = 3
+    case symmetricKeySigned = 2
+    case asymmetricKey = 3
     case asymmetricKeySigned = 4
     case password = 5
 
@@ -500,8 +558,8 @@ public enum AEAProfile: Int, Codable, Equatable, Sendable, CaseIterable {
         switch self {
         case .signedOnly: return "hkdf_sha256_hmac__none__ecdsa_p256"
         case .symmetricKey: return "hkdf_sha256_aesctr_hmac__symmetric__none"
-        case .asymmetricKey: return "hkdf_sha256_aesctr_hmac__asymmetric__none"
         case .symmetricKeySigned: return "hkdf_sha256_aesctr_hmac__symmetric__ecdsa_p256"
+        case .asymmetricKey: return "hkdf_sha256_aesctr_hmac__asymmetric__none"
         case .asymmetricKeySigned: return "hkdf_sha256_aesctr_hmac__asymmetric__ecdsa_p256"
         case .password: return "hkdf_sha256_aesctr_hmac__scrypt__none"
         }
@@ -834,15 +892,54 @@ public struct ArchiveEntryScanResult: Equatable, Sendable {
     public var innerFormat: String
 }
 
+/// 提取流程的阶段，界面直接显示当前阶段。
+public enum ArchiveExtractionPhase: String, Codable, Equatable, Sendable {
+    case scanning
+    case extracting
+    case verifying
+
+    public var displayText: String {
+        switch self {
+        case .scanning: return "扫描内层条目"
+        case .extracting: return "写出 SDK 文件"
+        case .verifying: return "核对提取结果"
+        }
+    }
+}
+
+/// 一次扫描/提取的进度快照。扫描阶段的 processed/total 是解压后 payload
+/// 的已扫描字节/总字节；写出阶段是已写出文件字节/命中 SDK 的文件总字节。
 public struct ArchiveExtractionProgress: Equatable, Sendable {
+    public var phase: ArchiveExtractionPhase
     public var currentPath: String
+    public var scannedEntryCount: Int
+    public var processedByteCount: UInt64
+    public var totalByteCount: UInt64
     public var extractedFileCount: Int
     public var extractedByteCount: UInt64
     public var totalMatchedByteCount: UInt64
+    public var fraction: Double
 
-    public var fraction: Double {
-        guard totalMatchedByteCount > 0 else { return 0 }
-        return min(1, Double(extractedByteCount) / Double(totalMatchedByteCount))
+    public init(
+        phase: ArchiveExtractionPhase,
+        currentPath: String,
+        scannedEntryCount: Int = 0,
+        processedByteCount: UInt64 = 0,
+        totalByteCount: UInt64 = 0,
+        extractedFileCount: Int = 0,
+        extractedByteCount: UInt64 = 0,
+        totalMatchedByteCount: UInt64 = 0,
+        fraction: Double = 0
+    ) {
+        self.phase = phase
+        self.currentPath = currentPath
+        self.scannedEntryCount = scannedEntryCount
+        self.processedByteCount = processedByteCount
+        self.totalByteCount = totalByteCount
+        self.extractedFileCount = extractedFileCount
+        self.extractedByteCount = extractedByteCount
+        self.totalMatchedByteCount = totalMatchedByteCount
+        self.fraction = min(max(fraction, 0), 1)
     }
 }
 
@@ -942,12 +1039,20 @@ public enum XcodeArchive {
         var certificates: [AEACertificateSummary] = []
 
         if authDataSize > 0 {
-            let authData = try reader.read(
-                offset: 12, length: Int(authDataSize), context: "AEA auth data"
-            )
-            let parsed = parseAuthData(authData)
-            authEntries = parsed.entries
-            certificates = parsed.certificates
+            // 官方 Xcode .aea 的 auth data 只有几 KB（证书链/键值条目）；
+            // 异常超大值不整段读入内存，跳过摘要解析但保留后续 root header 解析。
+            if authDataSize <= UInt32(64 * 1024 * 1024) {
+                let authData = try reader.read(
+                    offset: 12, length: Int(authDataSize), context: "AEA auth data"
+                )
+                let parsed = parseAuthData(authData)
+                authEntries = parsed.entries
+                certificates = parsed.certificates
+            } else {
+                warnings.append(
+                    "AEA auth data 声明 \(authDataSize) 字节，超过 64 MiB 内存上限，已跳过其摘要解析"
+                )
+            }
         }
 
         var rootHeader: AEARootHeader?
@@ -1098,11 +1203,14 @@ public enum XcodeArchive {
                         context: "AEA segment 校验和"
                     )
                     : Data()
+                // 格式约定压缩后不小于原始大小时原样存放，因此 compressedSize
+                // 不应超过 originalSize；这里统一限制在 segmentSize 内，避免恶意
+                // 头把单段读取/解压放大到内存上限以上。
                 guard originalSize > 0, originalSize <= rootHeader.segmentSize,
-                      compressedSize > 0 else {
+                      compressedSize > 0, compressedSize <= rootHeader.segmentSize else {
                     throw XcodeArchiveError.malformed(
                         context: "AEA segment \(segmentIndex)",
-                        detail: "originalSize=\(originalSize) compressedSize=\(compressedSize) 不合理"
+                        detail: "originalSize=\(originalSize) compressedSize=\(compressedSize) 不合理（segmentSize=\(rootHeader.segmentSize)）"
                     )
                 }
                 guard dataOffset + UInt64(compressedSize) <= reader.fileSize else {
@@ -1398,18 +1506,28 @@ extension XcodeArchive {
         let algorithmByte = try reader.readUInt8(offset: offset + 3, context: "pbzx 算法")
         let compression = ArchiveCompression(algorithmByte: algorithmByte)
         let blockSize = try reader.readUInt64BE(offset: offset + 4, context: "pbzx blockSize")
-        guard blockSize > 0, blockSize <= 256 * 1024 * 1024 else {
+        // unpbzx 等实现读取 blockSize 但不依赖它；部分真实 pbzx 为 0，
+        // 因此允许 0，只在非 0 时校验块声明，并额外用内存上限约束单块。
+        guard blockSize <= 256 * 1024 * 1024 else {
             throw XcodeArchiveError.malformed(context: "pbzx", detail: "blockSize=\(blockSize) 不合理")
         }
+        let maxChunkBytes = UInt64(XZStreamDecoder.maxDecodedBytes)
 
         var chunks: [PBZXChunk] = []
         var cursor = offset + 12
         let streamEnd = offset + length
         while cursor < streamEnd {
-            guard streamEnd - cursor >= 16 else {
-                throw XcodeArchiveError.truncated(
-                    context: "pbzx 块头", needed: 16, available: streamEnd - cursor
+            if streamEnd - cursor < 16 {
+                // 尾部填充允许任意长度的 0 字节；非零则是截断块头。
+                let tail = try reader.read(
+                    offset: cursor, length: Int(streamEnd - cursor), context: "pbzx 尾部"
                 )
+                guard tail.allSatisfy({ $0 == 0 }) else {
+                    throw XcodeArchiveError.truncated(
+                        context: "pbzx 块头", needed: 16, available: streamEnd - cursor
+                    )
+                }
+                break
             }
             let originalSize = try reader.readUInt64BE(offset: cursor, context: "pbzx 块头")
             let compressedSize = try reader.readUInt64BE(offset: cursor + 8, context: "pbzx 块头")
@@ -1421,14 +1539,22 @@ extension XcodeArchive {
                     available: streamEnd - dataOffset
                 )
             }
-            guard originalSize <= blockSize else {
-                throw XcodeArchiveError.malformed(
-                    context: "pbzx 块 \(chunks.count)",
-                    detail: "originalSize \(originalSize) 超过 blockSize \(blockSize)"
-                )
-            }
             if originalSize == 0, compressedSize == 0 {
                 break // 尾部填充
+            }
+            if blockSize > 0 {
+                guard originalSize <= blockSize else {
+                    throw XcodeArchiveError.malformed(
+                        context: "pbzx 块 \(chunks.count)",
+                        detail: "originalSize \(originalSize) 超过 blockSize \(blockSize)"
+                    )
+                }
+            }
+            guard originalSize <= maxChunkBytes, compressedSize <= maxChunkBytes else {
+                throw XcodeArchiveError.malformed(
+                    context: "pbzx 块 \(chunks.count)",
+                    detail: "块大小 originalSize=\(originalSize) compressedSize=\(compressedSize) 超过内存上限 \(maxChunkBytes) 字节"
+                )
             }
             chunks.append(PBZXChunk(
                 index: chunks.count,
@@ -1782,9 +1908,11 @@ final class PBZXDecodedSource: DecompressedByteSource {
             return (index, cachedData)
         }
         let chunk = pbzx.chunks[index]
-        guard chunk.compressedSize <= 256 * 1024 * 1024 else {
+        let maxChunkBytes = UInt64(XZStreamDecoder.maxDecodedBytes)
+        guard chunk.compressedSize <= maxChunkBytes, chunk.originalSize <= maxChunkBytes else {
             throw XcodeArchiveError.malformed(
-                context: "pbzx 块 \(index)", detail: "压缩大小 \(chunk.compressedSize) 过大"
+                context: "pbzx 块 \(index)",
+                detail: "块大小 originalSize=\(chunk.originalSize) compressedSize=\(chunk.compressedSize) 超过内存上限 \(maxChunkBytes) 字节"
             )
         }
         let stored = try reader.read(
@@ -1811,23 +1939,57 @@ final class PBZXDecodedSource: DecompressedByteSource {
 
 // MARK: - 内层条目扫描（AA01 / cpio）
 
+/// 扫描阶段的原始进度（fraction 是 0...1 的扫描进度，调用方决定如何映射到总进度）。
+private struct ArchiveScanProgress {
+    var currentPath: String
+    var scannedEntryCount: Int
+    var processedByteCount: UInt64
+    var totalByteCount: UInt64
+    var fraction: Double
+}
+
+/// 扫描结果收集器：边扫边过滤，只保存命中 SDK 过滤器的条目，
+/// 不再把整套 Xcode 的全部条目留在内存里。
+private struct ArchiveScanOutcome {
+    var matchedEntries: [ArchiveEntry] = []
+    var totalScannedCount = 0
+    var matchedByteCount: UInt64 = 0
+    var skippedCount = 0
+    var skippedByteCount: UInt64 = 0
+}
+
 extension XcodeArchive {
 
     /// 逐段/逐块解压并扫描内层条目，只返回命中过滤器的条目。
-    /// 这一步会真实解压整个 payload（跳过的文件数据不落盘，但其所在的
-    /// segment/chunk 仍需解压才能定位后续条目），耗时与包大小成正比，
-    /// 调用方应在后台执行并展示进度/可取消。
+    /// 扫描时逐条回调 progress（已扫描条目数、已处理字节/总字节、当前路径）；
+    /// 跳过的文件数据不落盘，但定位后续条目所需的 segment/chunk 会按需解压。
+    /// 调用方应在后台执行，并使用节流器刷新界面。
     public static func scanEntries(
         url: URL,
         info: XcodeArchiveInfo,
         filter: SDKPathFilter = .iPhoneOSSDK,
         verifySegmentChecksums: Bool = true,
-        isCancelled: () -> Bool = { false }
+        isCancelled: () -> Bool = { false },
+        progress: (ArchiveExtractionProgress) -> Void = { _ in }
     ) throws -> ArchiveEntryScanResult {
         let source = try makeDecodedSource(
             url: url, info: info, verifySegmentChecksums: verifySegmentChecksums
         )
-        return try scanEntries(source: source, filter: filter, isCancelled: isCancelled)
+        return try scanEntries(
+            source: source,
+            filter: filter,
+            isCancelled: isCancelled,
+            onScanProgress: { update in
+                progress(ArchiveExtractionProgress(
+                    phase: .scanning,
+                    currentPath: update.currentPath,
+                    scannedEntryCount: update.scannedEntryCount,
+                    processedByteCount: update.processedByteCount,
+                    totalByteCount: update.totalByteCount,
+                    fraction: update.fraction
+                ))
+            }
+        )
     }
 
     private static func makeDecodedSource(
@@ -1856,24 +2018,47 @@ extension XcodeArchive {
     private static func scanEntries(
         source: any DecompressedByteSource,
         filter: SDKPathFilter,
-        isCancelled: () -> Bool
+        isCancelled: () -> Bool,
+        onScanProgress: (ArchiveScanProgress) -> Void
     ) throws -> ArchiveEntryScanResult {
         guard source.size >= 6 else {
             throw XcodeArchiveError.fileTooSmall(byteCount: source.size)
         }
+        let totalBytes = source.size
         let magic = try source.read(offset: 0, length: 6, context: "内层 payload 头")
         let magicText = String(bytes: [UInt8](magic), encoding: .ascii) ?? ""
 
-        let allEntries: [ArchiveEntry]
+        var lastPath = ""
+        let receiveEntry: (String, Int, UInt64) -> Void = { path, scannedCount, scannedBytes in
+            if !path.isEmpty { lastPath = path }
+            let bounded = min(scannedBytes, totalBytes)
+            onScanProgress(ArchiveScanProgress(
+                currentPath: path.isEmpty ? lastPath : path,
+                scannedEntryCount: scannedCount,
+                processedByteCount: bounded,
+                totalByteCount: totalBytes,
+                fraction: totalBytes > 0 ? min(1, Double(bounded) / Double(totalBytes)) : 1
+            ))
+        }
+
+        let outcome: ArchiveScanOutcome
         let innerFormat: String
         if magicText.hasPrefix("AA01") || magicText.hasPrefix("YAA1") {
-            allEntries = try scanAppleArchiveEntries(source: source, isCancelled: isCancelled)
+            outcome = try scanAppleArchiveEntries(
+                source: source, filter: filter, isCancelled: isCancelled, onEntry: receiveEntry
+            )
             innerFormat = "AA01"
         } else if magicText.hasPrefix("070707") {
-            allEntries = try scanCPIOEntries(source: source, variant: .odc, isCancelled: isCancelled)
+            outcome = try scanCPIOEntries(
+                source: source, variant: .odc, filter: filter,
+                isCancelled: isCancelled, onEntry: receiveEntry
+            )
             innerFormat = "cpio-odc"
         } else if magicText.hasPrefix("070701") || magicText.hasPrefix("070702") {
-            allEntries = try scanCPIOEntries(source: source, variant: .newc, isCancelled: isCancelled)
+            outcome = try scanCPIOEntries(
+                source: source, variant: .newc, filter: filter,
+                isCancelled: isCancelled, onEntry: receiveEntry
+            )
             innerFormat = "cpio-newc"
         } else {
             throw XcodeArchiveError.unrecognizedMagic(
@@ -1881,27 +2066,38 @@ extension XcodeArchive {
             )
         }
 
-        var matched: [ArchiveEntry] = []
-        var matchedBytes: UInt64 = 0
-        var skippedCount = 0
-        var skippedBytes: UInt64 = 0
-        for entry in allEntries {
-            if filter.matches(entry.path) {
-                matched.append(entry)
-                matchedBytes += entry.size
-            } else {
-                skippedCount += 1
-                skippedBytes += entry.size
-            }
-        }
+        // 扫描到尾部（包括尾部填充）时补一次 100% 的扫描进度。
+        onScanProgress(ArchiveScanProgress(
+            currentPath: lastPath,
+            scannedEntryCount: outcome.totalScannedCount,
+            processedByteCount: totalBytes,
+            totalByteCount: totalBytes,
+            fraction: 1
+        ))
         return ArchiveEntryScanResult(
-            matchedEntries: matched,
-            totalScannedCount: allEntries.count,
-            matchedByteCount: matchedBytes,
-            skippedCount: skippedCount,
-            skippedByteCount: skippedBytes,
+            matchedEntries: outcome.matchedEntries,
+            totalScannedCount: outcome.totalScannedCount,
+            matchedByteCount: outcome.matchedByteCount,
+            skippedCount: outcome.skippedCount,
+            skippedByteCount: outcome.skippedByteCount,
             innerFormat: innerFormat
         )
+    }
+
+    /// 边扫描边过滤：命中过滤器的条目才进入 matchedEntries。
+    private static func recordScannedEntry(
+        _ entry: ArchiveEntry,
+        filter: SDKPathFilter,
+        outcome: inout ArchiveScanOutcome
+    ) {
+        outcome.totalScannedCount += 1
+        if filter.matches(entry.path) {
+            outcome.matchedEntries.append(entry)
+            outcome.matchedByteCount += entry.size
+        } else {
+            outcome.skippedCount += 1
+            outcome.skippedByteCount += entry.size
+        }
     }
 
     /// Apple Archive (AA01) 条目扫描。
@@ -1913,9 +2109,11 @@ extension XcodeArchive {
     /// 遇到未知类型必须停下报错，不能猜偏移继续。
     private static func scanAppleArchiveEntries(
         source: any DecompressedByteSource,
-        isCancelled: () -> Bool
-    ) throws -> [ArchiveEntry] {
-        var entries: [ArchiveEntry] = []
+        filter: SDKPathFilter,
+        isCancelled: () -> Bool,
+        onEntry: (_ path: String, _ scannedCount: Int, _ scannedBytes: UInt64) -> Void
+    ) throws -> ArchiveScanOutcome {
+        var outcome = ArchiveScanOutcome()
         var offset: UInt64 = 0
         let fixedLengths: [UInt8: Int] = [
             UInt8(ascii: "*"): 0, UInt8(ascii: "F"): 4, UInt8(ascii: "G"): 20,
@@ -2032,7 +2230,13 @@ extension XcodeArchive {
                     dataOffset = blobCursor
                     dataSize = blob.size
                 }
-                blobCursor += blob.size
+                let (nextCursor, overflow) = blobCursor.addingReportingOverflow(blob.size)
+                guard !overflow else {
+                    throw XcodeArchiveError.malformed(
+                        context: "AA01 条目 \(path)", detail: "blob 大小溢出"
+                    )
+                }
+                blobCursor = nextCursor
             }
             guard blobCursor <= source.size else {
                 throw XcodeArchiveError.truncated(
@@ -2051,19 +2255,24 @@ extension XcodeArchive {
             }
             // 空路径的目录条目是归档根标记，不计入条目。
             if !path.isEmpty {
-                entries.append(ArchiveEntry(
-                    path: path,
-                    kind: kind,
-                    size: dataSize,
-                    mode: mode,
-                    linkTarget: linkTarget,
-                    dataOffset: dataOffset,
-                    innerFormat: "AA01"
-                ))
+                recordScannedEntry(
+                    ArchiveEntry(
+                        path: path,
+                        kind: kind,
+                        size: dataSize,
+                        mode: mode,
+                        linkTarget: linkTarget,
+                        dataOffset: dataOffset,
+                        innerFormat: "AA01"
+                    ),
+                    filter: filter,
+                    outcome: &outcome
+                )
             }
+            onEntry(path.isEmpty ? "(根目录)" : path, outcome.totalScannedCount, blobCursor)
             offset = blobCursor
         }
-        return entries
+        return outcome
     }
 
     private enum CPIOVariant {
@@ -2078,9 +2287,11 @@ extension XcodeArchive {
     private static func scanCPIOEntries(
         source: any DecompressedByteSource,
         variant: CPIOVariant,
-        isCancelled: () -> Bool
-    ) throws -> [ArchiveEntry] {
-        var entries: [ArchiveEntry] = []
+        filter: SDKPathFilter,
+        isCancelled: () -> Bool,
+        onEntry: (_ path: String, _ scannedCount: Int, _ scannedBytes: UInt64) -> Void
+    ) throws -> ArchiveScanOutcome {
+        var outcome = ArchiveScanOutcome()
         var offset: UInt64 = 0
 
         func parseField(_ bytes: ArraySlice<UInt8>, radix: Int) -> UInt64 {
@@ -2145,10 +2356,11 @@ extension XcodeArchive {
                 let headerAndName = UInt64(headerSize) + nameSize
                 dataOffset = offset + ((headerAndName + 3) / 4) * 4
             }
-            guard dataOffset + fileSize <= source.size else {
+            guard dataOffset <= source.size, fileSize <= source.size - dataOffset else {
+                let needed = dataOffset.addingReportingOverflow(fileSize)
                 throw XcodeArchiveError.truncated(
                     context: "cpio 条目 \(name) 数据",
-                    needed: dataOffset + fileSize,
+                    needed: needed.overflow ? UInt64.max : needed.partialValue,
                     available: source.size
                 )
             }
@@ -2169,15 +2381,19 @@ extension XcodeArchive {
                 linkTarget = String(bytes: [UInt8](targetData), encoding: .utf8)
             }
             if !name.isEmpty, name != "." {
-                entries.append(ArchiveEntry(
-                    path: name,
-                    kind: kind,
-                    size: fileSize,
-                    mode: UInt32(truncatingIfNeeded: mode),
-                    linkTarget: linkTarget,
-                    dataOffset: dataOffset,
-                    innerFormat: variant == .odc ? "cpio-odc" : "cpio-newc"
-                ))
+                recordScannedEntry(
+                    ArchiveEntry(
+                        path: name,
+                        kind: kind,
+                        size: fileSize,
+                        mode: UInt32(truncatingIfNeeded: mode),
+                        linkTarget: linkTarget,
+                        dataOffset: dataOffset,
+                        innerFormat: variant == .odc ? "cpio-odc" : "cpio-newc"
+                    ),
+                    filter: filter,
+                    outcome: &outcome
+                )
             }
 
             var nextOffset = dataOffset + fileSize
@@ -2185,8 +2401,9 @@ extension XcodeArchive {
                 nextOffset = dataOffset + ((fileSize + 3) / 4) * 4
             }
             offset = nextOffset
+            onEntry(name.isEmpty ? "(根目录)" : name, outcome.totalScannedCount, offset)
         }
-        return entries
+        return outcome
     }
 }
 
@@ -2293,10 +2510,11 @@ extension XcodeArchive {
         )
     }
 
-    /// 真提取：扫描内层条目，只把命中过滤器的文件写到 destination 下。
+    /// 真提取：先扫描内层条目并实时上报进度，再只把命中过滤器的文件写进
+    /// destination 下的临时 staging 目录；全部成功后才整体替换正式目录。
+    /// 取消或失败会删除 staging，不破坏之前已经就绪的 SDK。
     /// destination 是槽位根目录，结果为 destination/iPhoneOS.sdk/...
-    /// 已存在的文件会被覆盖；符号链接按原目标重建（目标可能指向 SDK 外，
-    /// 会在报告 warnings 中计数告知）。
+    /// 符号链接按原目标重建（目标可能指向 SDK 外，会在报告 warnings 中计数告知）。
     public static func extract(
         url: URL,
         info: XcodeArchiveInfo,
@@ -2309,7 +2527,24 @@ extension XcodeArchive {
         let source = try makeDecodedSource(
             url: url, info: info, verifySegmentChecksums: verifySegmentChecksums
         )
-        let scan = try scanEntries(source: source, filter: filter, isCancelled: isCancelled)
+        // 扫描阶段占总进度 0.65，写出阶段占 0.35。两个阶段都能实时上报，
+        // 即使第一条 SDK 文件在归档后段，进度条也不会长期停在 0%。
+        let scanPhaseShare = 0.65
+        let scan = try scanEntries(
+            source: source,
+            filter: filter,
+            isCancelled: isCancelled,
+            onScanProgress: { update in
+                progress(ArchiveExtractionProgress(
+                    phase: .scanning,
+                    currentPath: update.currentPath,
+                    scannedEntryCount: update.scannedEntryCount,
+                    processedByteCount: update.processedByteCount,
+                    totalByteCount: update.totalByteCount,
+                    fraction: scanPhaseShare * update.fraction
+                ))
+            }
+        )
         guard !scan.matchedEntries.isEmpty else {
             throw XcodeArchiveError.malformed(
                 context: "提取",
@@ -2317,10 +2552,29 @@ extension XcodeArchive {
                     + "（共扫描 \(scan.totalScannedCount) 条）"
             )
         }
+        if isCancelled() { throw XcodeArchiveError.cancelled }
 
         let fileManager = FileManager.default
-        try fileManager.createDirectory(at: destination, withIntermediateDirectories: true)
         let destinationRoot = destination.standardizedFileURL
+        do {
+            try fileManager.createDirectory(at: destinationRoot, withIntermediateDirectories: true)
+        } catch {
+            throw XcodeArchiveError.ioFailure("创建工具链目录失败：\(error.localizedDescription)")
+        }
+        let stagingRoot = destinationRoot.appendingPathComponent(
+            ".mx-extract-staging-\(UUID().uuidString)", isDirectory: true
+        )
+        do {
+            try fileManager.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+        } catch {
+            throw XcodeArchiveError.ioFailure("创建临时提取目录失败：\(error.localizedDescription)")
+        }
+        var published = false
+        defer {
+            if !published {
+                try? fileManager.removeItem(at: stagingRoot)
+            }
+        }
 
         var fileCount = 0
         var directoryCount = 0
@@ -2328,6 +2582,35 @@ extension XcodeArchive {
         var extractedBytes: UInt64 = 0
         var externalSymlinkCount = 0
         var warnings: [String] = []
+        let totalMatchedFileBytes = scan.matchedEntries.reduce(UInt64(0)) { sum, entry in
+            sum + (entry.kind == .file ? entry.size : 0)
+        }
+        let totalMatchedEntries = scan.matchedEntries.count
+        var processedMatchedEntries = 0
+
+        func extractionFraction() -> Double {
+            if totalMatchedFileBytes > 0 {
+                let written = min(1, Double(extractedBytes) / Double(totalMatchedFileBytes))
+                return scanPhaseShare + (1 - scanPhaseShare) * written
+            }
+            guard totalMatchedEntries > 0 else { return scanPhaseShare }
+            let processed = min(1, Double(processedMatchedEntries) / Double(totalMatchedEntries))
+            return scanPhaseShare + (1 - scanPhaseShare) * processed
+        }
+
+        func report(currentPath: String, processedByteCount: UInt64, totalByteCount: UInt64) {
+            progress(ArchiveExtractionProgress(
+                phase: .extracting,
+                currentPath: currentPath,
+                scannedEntryCount: scan.totalScannedCount,
+                processedByteCount: processedByteCount,
+                totalByteCount: totalByteCount,
+                extractedFileCount: fileCount,
+                extractedByteCount: extractedBytes,
+                totalMatchedByteCount: totalMatchedFileBytes,
+                fraction: extractionFraction()
+            ))
+        }
 
         // 目录先建，避免文件条目排在目录条目之前时父目录不存在。
         // 其余条目保持归档原顺序：解压源只缓存最近一个 segment/chunk，
@@ -2335,14 +2618,19 @@ extension XcodeArchive {
         let ordered = scan.matchedEntries.filter { $0.kind == .directory }
             + scan.matchedEntries.filter { $0.kind != .directory }
 
+        report(
+            currentPath: ordered.first?.path ?? "",
+            processedByteCount: 0,
+            totalByteCount: totalMatchedFileBytes
+        )
         for entry in ordered {
             if isCancelled() { throw XcodeArchiveError.cancelled }
             guard let relative = filter.destinationRelativePath(for: entry.path) else {
                 continue
             }
-            let target = destinationRoot.appendingPathComponent(relative).standardizedFileURL
-            guard target.path == destinationRoot.path
-                    || target.path.hasPrefix(destinationRoot.path + "/") else {
+            let target = stagingRoot.appendingPathComponent(relative).standardizedFileURL
+            guard target.path == stagingRoot.path
+                    || target.path.hasPrefix(stagingRoot.path + "/") else {
                 throw XcodeArchiveError.unsafePath(entry.path)
             }
 
@@ -2350,9 +2638,16 @@ extension XcodeArchive {
             case .directory:
                 try fileManager.createDirectory(at: target, withIntermediateDirectories: true)
                 directoryCount += 1
+                processedMatchedEntries += 1
+                report(
+                    currentPath: relative,
+                    processedByteCount: extractedBytes,
+                    totalByteCount: totalMatchedFileBytes
+                )
             case .symlink:
                 guard let linkTarget = entry.linkTarget, !linkTarget.isEmpty else {
                     warnings.append("符号链接 \(entry.path) 没有目标，已跳过")
+                    processedMatchedEntries += 1
                     continue
                 }
                 try fileManager.createDirectory(
@@ -2367,9 +2662,15 @@ extension XcodeArchive {
                     atPath: target.path, withDestinationPath: linkTarget
                 )
                 symlinkCount += 1
+                processedMatchedEntries += 1
                 if linkTarget.hasPrefix("/") || linkTarget.contains("../") {
                     externalSymlinkCount += 1
                 }
+                report(
+                    currentPath: relative,
+                    processedByteCount: extractedBytes,
+                    totalByteCount: totalMatchedFileBytes
+                )
             case .file:
                 try fileManager.createDirectory(
                     at: target.deletingLastPathComponent(),
@@ -2379,23 +2680,42 @@ extension XcodeArchive {
                     try fileManager.removeItem(at: target)
                 }
                 _ = fileManager.createFile(atPath: target.path, contents: nil)
-                let handle = try FileHandle(forWritingTo: target)
+                let handle: FileHandle
+                do {
+                    handle = try FileHandle(forWritingTo: target)
+                } catch {
+                    throw XcodeArchiveError.ioFailure(
+                        "创建 \(relative) 失败：\(error.localizedDescription)"
+                    )
+                }
                 var remaining = entry.size
                 var cursor = entry.dataOffset
-                while remaining > 0 {
-                    if isCancelled() {
-                        try? handle.close()
-                        throw XcodeArchiveError.cancelled
+                do {
+                    while remaining > 0 {
+                        if isCancelled() {
+                            try? handle.close()
+                            throw XcodeArchiveError.cancelled
+                        }
+                        let blockSize = Int(min(UInt64(1024 * 1024), remaining))
+                        let block = try source.read(
+                            offset: cursor, length: blockSize, context: "提取 \(entry.path)"
+                        )
+                        try handle.write(contentsOf: block)
+                        cursor += UInt64(blockSize)
+                        remaining -= UInt64(blockSize)
+                        extractedBytes += UInt64(blockSize)
+                        // 大文件也按块上报进度，不让进度条停在一个文件上。
+                        report(
+                            currentPath: relative,
+                            processedByteCount: extractedBytes,
+                            totalByteCount: totalMatchedFileBytes
+                        )
                     }
-                    let blockSize = Int(min(UInt64(1024 * 1024), remaining))
-                    let block = try source.read(
-                        offset: cursor, length: blockSize, context: "提取 \(entry.path)"
-                    )
-                    try handle.write(contentsOf: block)
-                    cursor += UInt64(blockSize)
-                    remaining -= UInt64(blockSize)
+                    try handle.close()
+                } catch {
+                    try? handle.close()
+                    throw error
                 }
-                try handle.close()
                 if entry.mode != 0 {
                     try? fileManager.setAttributes(
                         [.posixPermissions: NSNumber(value: entry.mode & 0o777)],
@@ -2403,17 +2723,84 @@ extension XcodeArchive {
                     )
                 }
                 fileCount += 1
-                extractedBytes += entry.size
-                progress(ArchiveExtractionProgress(
+                processedMatchedEntries += 1
+                report(
                     currentPath: relative,
-                    extractedFileCount: fileCount,
-                    extractedByteCount: extractedBytes,
-                    totalMatchedByteCount: scan.matchedByteCount
-                ))
+                    processedByteCount: extractedBytes,
+                    totalByteCount: totalMatchedFileBytes
+                )
             case .other:
                 warnings.append("跳过非常规条目 \(entry.path)")
+                processedMatchedEntries += 1
             }
         }
+
+        if isCancelled() { throw XcodeArchiveError.cancelled }
+
+        // 全部写完并通过取消检查后才发布：先把旧的同名项移到备份目录，
+        // 再把 staging 里的新项移入；中途失败或取消会回滚旧项。
+        let stagedItems: [URL]
+        do {
+            stagedItems = try fileManager.contentsOfDirectory(
+                at: stagingRoot, includingPropertiesForKeys: nil
+            )
+        } catch {
+            throw XcodeArchiveError.ioFailure("读取临时提取目录失败：\(error.localizedDescription)")
+        }
+        guard !stagedItems.isEmpty else {
+            throw XcodeArchiveError.malformed(context: "提取", detail: "没有写出任何文件")
+        }
+        let backupRoot = destinationRoot.appendingPathComponent(
+            ".mx-extract-backup-\(UUID().uuidString)", isDirectory: true
+        )
+        var backupCreated = false
+        var backedUp: [(original: URL, backup: URL)] = []
+        var installed: [URL] = []
+        do {
+            for item in stagedItems {
+                if isCancelled() { throw XcodeArchiveError.cancelled }
+                let name = item.lastPathComponent
+                let target = destinationRoot.appendingPathComponent(name)
+                let hasExisting = fileManager.fileExists(atPath: target.path)
+                    || (try? fileManager.destinationOfSymbolicLink(atPath: target.path)) != nil
+                if hasExisting {
+                    if !backupCreated {
+                        try fileManager.createDirectory(at: backupRoot, withIntermediateDirectories: true)
+                        backupCreated = true
+                    }
+                    let backupItem = backupRoot.appendingPathComponent(name)
+                    try fileManager.moveItem(at: target, to: backupItem)
+                    backedUp.append((original: target, backup: backupItem))
+                }
+                try fileManager.moveItem(at: item, to: target)
+                installed.append(target)
+            }
+        } catch {
+            for item in installed.reversed() {
+                try? fileManager.removeItem(at: item)
+            }
+            for pair in backedUp.reversed() {
+                try? fileManager.moveItem(at: pair.backup, to: pair.original)
+            }
+            if backupCreated { try? fileManager.removeItem(at: backupRoot) }
+            if let archiveError = error as? XcodeArchiveError { throw archiveError }
+            throw XcodeArchiveError.ioFailure("写入工具链目录失败：\(error.localizedDescription)")
+        }
+        if backupCreated { try? fileManager.removeItem(at: backupRoot) }
+        try? fileManager.removeItem(at: stagingRoot)
+        published = true
+
+        progress(ArchiveExtractionProgress(
+            phase: .verifying,
+            currentPath: "核对提取结果…",
+            scannedEntryCount: scan.totalScannedCount,
+            processedByteCount: totalMatchedFileBytes,
+            totalByteCount: totalMatchedFileBytes,
+            extractedFileCount: fileCount,
+            extractedByteCount: extractedBytes,
+            totalMatchedByteCount: totalMatchedFileBytes,
+            fraction: 1
+        ))
 
         if externalSymlinkCount > 0 {
             warnings.append(
