@@ -640,8 +640,9 @@ private func decodeReverseBitTree(
 }
 
 private final class XZLenDecoder {
-    var choice = 1024
-    var choice2 = 1024
+    // 单概率也放进 [Int]，统一传给 decodeBit(_ probs: inout [Int], _ index: Int)。
+    var choice = [1024]
+    var choice2 = [1024]
     var low: [[Int]]
     var mid: [[Int]]
     var high: [Int]
@@ -653,8 +654,8 @@ private final class XZLenDecoder {
     }
 
     func reset() {
-        choice = 1024
-        choice2 = 1024
+        choice = [1024]
+        choice2 = [1024]
         low = Array(repeating: Array(repeating: 1024, count: 8), count: 16)
         mid = Array(repeating: Array(repeating: 1024, count: 8), count: 16)
         high = Array(repeating: 1024, count: 256)
